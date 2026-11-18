@@ -43,8 +43,8 @@ const DENSE_TILE=64
 const DENSE_STEP=16
 function dense_gemm_tn!(out,W,x,K::Int32,M::Int32,N::Int32)
     V4=NTuple{4,VecElement{Float32}}
-    ws=KI.localmemory(Float32,Val((DENSE_STEP*DENSE_TILE,)),Val(1))     # (k, m) at k*64 + m
-    xs=KI.localmemory(Float32,Val((DENSE_STEP*DENSE_TILE,)),Val(2))     # (k, n) at k*64 + n
+    ws=KI.localmemory(Float32,Val((DENSE_STEP*DENSE_TILE,)))     # (k, m) at k*64 + m
+    xs=KI.localmemory(Float32,Val((DENSE_STEP*DENSE_TILE,)))     # (k, n) at k*64 + n
     tid=Int32(KI.get_local_id().x)-Int32(1)
     wg=Int32(KI.get_group_id().x)-Int32(1)
     mt=cld(M,Int32(DENSE_TILE))

@@ -86,7 +86,7 @@ function gated_delta_net_kernel!(out, state,
         eps::Float32, nheads::Int32, nkeyheads::Int32, ::Val{L}) where {L}
     V4 = NTuple{4,VecElement{Float32}}
     runs = Val(32 ÷ L)
-    sh = KI.localmemory(Float32, Val((128,)), Val(1))
+    sh = KI.localmemory(Float32, Val((128,)))
     sg = Int32(KI.get_sub_group_size())
     lane = Int32(KI.get_sub_group_local_id() - 1)
     slot = Int32(KI.get_sub_group_id() - 1) * sg + lane
@@ -159,7 +159,7 @@ function gated_delta_net_chunk_kernel!(out, state, conv, alpha, beta,
         eps::Float32, nheads::Int32, nkeyheads::Int32, n::Int32, ::Val{L}, ::Val{TILED}) where {L,TILED}
     V4 = NTuple{4,VecElement{Float32}}
     runs = Val(32 ÷ L)
-    sh = KI.localmemory(Float32, Val((128,)), Val(1))
+    sh = KI.localmemory(Float32, Val((128,)))
     sg = Int32(KI.get_sub_group_size())
     lane = Int32(KI.get_sub_group_local_id() - 1)
     slot = Int32(KI.get_sub_group_id() - 1) * sg + lane

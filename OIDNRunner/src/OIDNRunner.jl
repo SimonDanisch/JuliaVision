@@ -3,6 +3,8 @@ module OIDNRunner
 using DNNKernels
 using LazyArtifacts
 import Mantle
+# the device vocabulary (`Lava.AcceleratedMatrix`, `Lava.coopmat_*`), through Mantle
+using Mantle: Lava
 using ColorTypes: RGB
 const KI = Mantle.KI
 const KA = Mantle.KA

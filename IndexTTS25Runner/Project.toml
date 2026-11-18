@@ -17,7 +17,7 @@ SoXResampler_jll = "fbe68eb6-6641-54c6-99e3-f7c7c4d73a57"
 
 # Lava is not in the General registry; see Hunyuan3DRunner's Project.toml.
 [sources]
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/nvidia"}
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
 
 [extras]
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"

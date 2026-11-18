@@ -137,8 +137,8 @@ function conv2d_igemm_ki!(out, x, w, bias,
     # to constant propagation through `localmemory`'s forwarding method: if a
     # size or a type reaches the generator as a value instead of a parameter the
     # failure is silent, the kernel running and writing nothing.
-    Ash = KI.localmemory(ACC, Val((BS_K * (BS_CRS + 4),)), Val(1))
-    Bsh = KI.localmemory(ACC, Val((BS_CRS * (BS_NPQ + 4),)), Val(2))
+    Ash = KI.localmemory(ACC, Val((BS_K * (BS_CRS + 4),)))
+    Bsh = KI.localmemory(ACC, Val((BS_CRS * (BS_NPQ + 4),)))
 
     # The workgroup is `(WG, 1)`, so the first component of the local id is the
     # linear one. Computed once: a register survives a barrier.

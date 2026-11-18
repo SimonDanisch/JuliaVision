@@ -18,7 +18,7 @@ R.supports_q8(::Q5Experts)=true
     Base.Cartesian.@nexprs 4 w -> begin
         lo=high ? DK.q4k_hi(q[w].value) : DK.q4k_lo(q[w].value)
         hi=((h[w].value>>shift)&UInt32(0x01010101))<<4
-        dot+=KI.dot4x8(lo|hi,x[w].value)
+        dot+=Lava.dot4x8(lo|hi,x[w].value)
     end
     dot
 end
@@ -76,7 +76,7 @@ function q5_gemv_tuned!(out,Q,xq,xds,selected,status,m::Int32,ne::Int32,topk::In
     if SG>=LANES
         acc=R.sum_row(acc,Val(LANES))
     else
-        partial=KI.localmemory(Float32,Val((WG,)),Val(1))
+        partial=KI.localmemory(Float32,Val((WG,)))
         @inbounds partial[lid+Int32(1)]=acc
         KI.barrier();stride=Int32(LANES÷2)
         while stride>0

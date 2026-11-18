@@ -1,6 +1,6 @@
 """
 Q4_K weights: llama.cpp's 4.5-bit "K-quant", multiplied against int8 activations
-with the GPU's packed dot product ([`KI.dot4x8`](@ref KernelInterface.dot4x8)).
+with the GPU's packed dot product ([`Lava.dot4x8`](@ref Lava.dot4x8)).
 
 Decode reads every weight once per token, so its floor is bytes over bandwidth
 (`quant.jl`). Q4_K is 144 bytes per 256 weights against int8's 256: K2 Horizon 32B
@@ -383,8 +383,8 @@ end
 @inline q4k_hi(w::UInt32) = (w >> 4) & 0x0f0f0f0f
 
 @inline q4k_dot(q::UVec4, x::UVec4, f) =
-    KI.dot4x8(f(q[1].value), x[1].value) + KI.dot4x8(f(q[2].value), x[2].value) +
-    KI.dot4x8(f(q[3].value), x[3].value) + KI.dot4x8(f(q[4].value), x[4].value)
+    Lava.dot4x8(f(q[1].value), x[1].value) + Lava.dot4x8(f(q[2].value), x[2].value) +
+    Lava.dot4x8(f(q[3].value), x[3].value) + Lava.dot4x8(f(q[4].value), x[4].value)
 
 const Q4K_WG = 256
 
@@ -601,8 +601,8 @@ WN` subgroups of `16STM x 16STN` outputs each. A thread stages one row's
 @inline function kquant_gemm!(C, Ws, B, epi, kind, ::Val{M}, ::Val{N}, ::Val{K},
                               ::Val{CFG}) where {M,N,K,CFG}
     # Sizes from the type parameters, never a local: see `flash.jl` on `@localmem`.
-    sA = KI.localmemory(Q8_H4, Val((16 * CFG[1] * CFG[3] * Q4K_GEMM_RS4,)), Val(1))
-    sB = KI.localmemory(Q8_H4, Val((16 * CFG[2] * CFG[4] * Q4K_GEMM_RS4,)), Val(2))
+    sA = KI.localmemory(Q8_H4, Val((16 * CFG[1] * CFG[3] * Q4K_GEMM_RS4,)))
+    sB = KI.localmemory(Q8_H4, Val((16 * CFG[2] * CFG[4] * Q4K_GEMM_RS4,)))
     STM, STN, WM, WN = CFG
     BM, BN, WG = 16STM * WM, 16STN * WN, 32WM * WN
     RS4 = Int32(Q4K_GEMM_RS4)

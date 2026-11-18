@@ -406,7 +406,7 @@ for T in (Float16, Float32)
             E::Int32, L::Int32, nH::Int32)
         # 33, not 32: with 32 banks a 32-wide tile puts a whole column in one
         # bank and the transposed read serialises 32 ways.
-        tile = KI.localmemory($(nameof(T)), Val((33, 32)), Val(1))
+        tile = KI.localmemory($(nameof(T)), Val((33, 32)))
         tx, ty = Tuple(KI.get_local_id())
         gx, gy, gz = Tuple(KI.get_group_id())
         e0 = Int32(gx - 1) * Int32(32)
@@ -623,7 +623,7 @@ Both are chunked, so each pass reads `Lk / ATTN_SM_CH` elements per thread.
 """
 function attn_softmax_rows!(p, sums, s, scale::Float32,
                                               nlk::Int32)
-    red = KI.localmemory(Float32, Val((ATTN_SM_LQ * ATTN_SM_CH,)), Val(1))
+    red = KI.localmemory(Float32, Val((ATTN_SM_LQ * ATTN_SM_CH,)))
     t = KI.get_local_id().x - 1
     blk = KI.get_group_id().x - 1
     li = t % ATTN_SM_LQ                    # query row within the tile

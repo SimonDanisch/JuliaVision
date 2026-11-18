@@ -14,7 +14,7 @@
 # `uvec4` where SPIR-V stops at four components, which the cooperative-matrix
 # load reads back as fp16 out of shared memory. The convolution's matrix store
 # writes the scalar `Float16` view.
-using Mantle.KI: AcceleratedMatrix, MatrixA, MatrixB, Accumulator
+using Mantle: AcceleratedMatrix, MatrixA, MatrixB, Accumulator
 
 const HalfVec{V} = NTuple{V, VecElement{Float16}}
 const UVec4 = NTuple{4, VecElement{UInt32}}
@@ -79,8 +79,8 @@ end
 @inline padded(v::T, ok::Bool) where {T} = ifelse(ok, v, zerovec(T))
 
 @inline function relu16(m::AcceleratedMatrix{Float32, MT, MT, Accumulator}) where {MT}
-    for i in Int32(0):(KI.coopmat_length(AcceleratedMatrix{Float32, MT, MT, Accumulator}) - Int32(1))
-        m = KI.coopmat_setcomp(m, i, max(KI.coopmat_getcomp(m, i), 0.0f0))
+    for i in Int32(0):(Lava.coopmat_length(AcceleratedMatrix{Float32, MT, MT, Accumulator}) - Int32(1))
+        m = Lava.coopmat_setcomp(m, i, max(Lava.coopmat_getcomp(m, i), 0.0f0))
     end
     return m
 end
@@ -140,8 +140,8 @@ for MT in (8,16), cfg in CONV_TILINGS
             T = eltype(X0)
             NV = 8 ÷ V                 # vectors per eight staged halves
             LDV = CONV_LD ÷ V
-            sA = KI.localmemory(T, Val((LDV * $BO,)), Val(1))
-            sB = KI.localmemory(T, Val((LDV * $BP,)), Val(2))
+            sA = KI.localmemory(T, Val((LDV * $BO,)))
+            sB = KI.localmemory(T, Val((LDV * $BP,)))
             # Vulkan consumes vector-packed storage directly; Metal's matrix
             # load requires a scalar half view and scalar offsets/strides.
             matA = $MT == 8 ? reinterpret(Float16, sA) : sA

@@ -15,8 +15,7 @@ Lava = "3a680b1f-cb25-4bee-9cf7-bc880b76dc8c"
 # being told where it lives. `[sources]` (Julia 1.11+) is how: `Pkg.instantiate`
 # fetches it from the URL below instead of failing with "package not found".
 [sources]
-KernelAbstractions = {url = "https://github.com/SimonDanisch/KernelAbstractions.jl", rev = "79ac658d61638997a8cbd62520c7a5fb633709f8"}
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/lava-refactor"}
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
 Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/lava-refactor"}
 
 # Without this `Pkg.test` gives the suite an environment with no `Test`, and

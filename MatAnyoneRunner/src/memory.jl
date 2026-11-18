@@ -190,9 +190,9 @@ function topk_softmax_kernel!(sums, sim, ::Val{K}, ::Val{ACC}, ::Val{WG},
     # `Mantle.GPURef`, which is the storage a per-run value lives in.
     N = Int32(@inbounds nref[1])
 
-    vals = KI.localmemory(ACC, Val((K,)), Val(1))
-    idxs = KI.localmemory(Int32, Val((K,)), Val(2))
-    tot = KI.localmemory(ACC, Val((1,)), Val(3))
+    vals = KI.localmemory(ACC, Val((K,)))
+    idxs = KI.localmemory(Int32, Val((K,)))
+    tot = KI.localmemory(ACC, Val((1,)))
 
     @inbounds if tid == 1
         for j in 1:K

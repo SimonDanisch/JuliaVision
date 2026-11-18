@@ -92,7 +92,7 @@ of two, was slower at every width: 1.12 against 0.77 ms at 8 columns, 12.7 again
 function ptq1_tensor_kernel!(out, data, x, M::Int32, K::Int32, N::Int32, c0::Int32,
                              ::Val{TN}, ::Val{NA}) where {TN,NA}
     data32 = reinterpret(UInt32, data)
-    sA = KI.localmemory(Float16, Val((TM * LDA,)), Val(1))
+    sA = KI.localmemory(Float16, Val((TM * LDA,)))
     s4 = reinterpret(H4, sA)
     s2 = reinterpret(H2, sA)
     t = Int32(KI.get_local_id().x - 1)

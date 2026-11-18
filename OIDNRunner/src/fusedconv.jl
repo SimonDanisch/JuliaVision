@@ -14,19 +14,19 @@ function Mantle.Adapt.adapt_structure(to, e::ConvStore{B, A}) where {B, A}
 end
 @inline function Mantle.accstore!(
         out, off, ld,
-        c::KI.AcceleratedMatrix{Float32, 16, 16, KI.Accumulator}, e::ConvStore{B, A}
+        c::Lava.AcceleratedMatrix{Float32, 16, 16, Lava.Accumulator}, e::ConvStore{B, A}
     ) where {B, A}
     row = Int32((off - 1) % ld); col = Int32((off - 1) ÷ ld)
     # Only whole 16x16 tiles are admitted by the lowering below.
     if row < e.npqc && col < e.cout
-        b = KI.AcceleratedMatrix{eltype(e.bias), 16, 16, KI.Accumulator}(pointer(e.bias), col + Int32(1), 0, Val(true))
-        v = KI.coopmat_add(c, convert(KI.AcceleratedMatrix{Float32, 16, 16, KI.Accumulator}, b))
+        b = Lava.AcceleratedMatrix{eltype(e.bias), 16, 16, Lava.Accumulator}(pointer(e.bias), col + Int32(1), 0, Val(true))
+        v = Lava.coopmat_add(c, convert(Lava.AcceleratedMatrix{Float32, 16, 16, Lava.Accumulator}, b))
         if A === :relu
-            for i in Int32(0):(KI.coopmat_length(KI.AcceleratedMatrix{Float32, 16, 16, KI.Accumulator}) - Int32(1))
-                v = KI.coopmat_setcomp(v, i, max(KI.coopmat_getcomp(v, i), 0.0f0))
+            for i in Int32(0):(Lava.coopmat_length(Lava.AcceleratedMatrix{Float32, 16, 16, Lava.Accumulator}) - Int32(1))
+                v = Lava.coopmat_setcomp(v, i, max(Lava.coopmat_getcomp(v, i), 0.0f0))
             end
         end
-        half = convert(KI.AcceleratedMatrix{eltype(out), 16, 16, KI.Accumulator}, v)
+        half = convert(Lava.AcceleratedMatrix{eltype(out), 16, 16, Lava.Accumulator}, v)
         copyto!(pointer(out), Int32(1) + e.p0 + row + col * e.npq, e.npq, half)
     end
     return nothing

@@ -77,7 +77,7 @@ are the GEMM's padding: they quantise to zero and contribute nothing.
 """
 function w8a8_quantize_kernel!(
         q32, scale, x, ::Val{K}, N::Int32) where {K}
-    red = KI.localmemory(Float32, Val((W8A8_WG,)), Val(1))
+    red = KI.localmemory(Float32, Val((W8A8_WG,)))
     tid = Int32(KI.get_local_id().x) - Int32(1)
     col = Int32(KI.get_group_id().x) - Int32(1)
     m = 0f0
@@ -126,10 +126,10 @@ docstring for where each of the three staging decisions came from.
 function w8a8_gemm_kernel!(
         C, A8, SA, QB, SB,
         ::Val{M}, ::Val{N}, ::Val{K}) where {M,N,K}
-    sB = KI.localmemory(W8A8V4, Val((2 * W8A8_BK * W8A8_BN ÷ 4,)), Val(1))
-    lsa = KI.localmemory(Float32, Val((W8A8_BM,)), Val(2))
-    lsb = KI.localmemory(Float32, Val((W8A8_BN,)), Val(3))
-    scoord = KI.localmemory(Float32, Val((256,)), Val(4))
+    sB = KI.localmemory(W8A8V4, Val((2 * W8A8_BK * W8A8_BN ÷ 4,)))
+    lsa = KI.localmemory(Float32, Val((W8A8_BM,)))
+    lsb = KI.localmemory(Float32, Val((W8A8_BN,)))
+    scoord = KI.localmemory(Float32, Val((256,)))
     tid = Int32(KI.get_local_id().x) - Int32(1)
     blk = Int32(KI.get_group_id().x) - Int32(1)
     tm = (blk % Int32(M ÷ W8A8_BM)) * Int32(W8A8_BM)
@@ -224,7 +224,7 @@ function w8a8ok(caps, ::Type{Tout}, m::Integer, k::Integer, n::Integer) where {T
     # The tiles are int8 `16 x 16 x 16`, which not every device implements: the
     # RTX 4000 Ada lists int8 only at `K = 32` (`16 x 16 x 32`, `16 x 8 x 32`),
     # and the kernel ran there anyway and computed garbage.
-    KI.supports(caps, KI.MatrixShape(Int8, Int32, 16, 16, 16, KI.SubgroupScope())) || return false
+    Lava.supports(caps, Lava.MatrixShape(Int8, Int32, 16, 16, 16, Lava.SubgroupScope())) || return false
     Tout in (Float16, Float32) || return false
     m % W8A8_BM == 0 && n % W8A8_BN == 0 && k % W8A8_BK == 0 || return false
     max(m * k, k * n, m * n) <= typemax(Int32)

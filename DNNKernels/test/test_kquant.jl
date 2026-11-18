@@ -1,6 +1,6 @@
 """
 K-quant weights, Q4_K (`q4k.jl`) and Q6_K (`q6k.jl`): ports of ggml's quantizers,
-GEMVs that read int8 activations through `KI.dot4x8`, and the tensor-core GEMM.
+GEMVs that read int8 activations through `Lava.dot4x8`, and the tensor-core GEMM.
 
 Against the host port of both. The device quantizers are the host ones compiled
 for the device, bit for bit where float division is correctly rounded (ROCm).

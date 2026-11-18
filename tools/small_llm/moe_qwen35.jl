@@ -12,11 +12,11 @@ kerneldispatch!(g::DNNKernels.SemanticGraph,f,args,n;kw...)=DNNKernels.semantick
 # top-k probabilities and selected-weight renormalization. Exact ties use the
 # lower expert ID; torch.topk does not promise the same tie ordering.
 function router!(selected,weights,status,logits,ne::Int32,topk::Int32)
-    prob=KI.localmemory(Float32,Val((256,)),Val(1))
-    values=KI.localmemory(Float32,Val((256,)),Val(2))
-    indices=KI.localmemory(Int32,Val((256,)),Val(3))
-    chosen=KI.localmemory(Float32,Val((256,)),Val(4))
-    stats=KI.localmemory(Float32,Val((3,)),Val(5))
+    prob=KI.localmemory(Float32,Val((256,)))
+    values=KI.localmemory(Float32,Val((256,)))
+    indices=KI.localmemory(Int32,Val((256,)))
+    chosen=KI.localmemory(Float32,Val((256,)))
+    stats=KI.localmemory(Float32,Val((3,)))
     t=Int32(KI.get_local_id().x)-Int32(1)
     token=Int32(KI.get_group_id().x)-Int32(1)
     x=t<ne ? Float32(@inbounds logits[token*ne+t+Int32(1)]) : -Inf32
@@ -159,7 +159,7 @@ function routed_gemv!(out,W,x,selected,status,k::Int32,m::Int32,ne::Int32,topk::
         @inbounds value=muladd(Float32(W[wc+j+Int32(1)]),Float32(x[xc+j+Int32(1)]),value)
         j+=Int32(SG)
     end
-    value=KI.sub_group_reduce_add(value)
+    value=KI.sub_group_reduce(+, value)
     lane==0 && (@inbounds out[row+Int32(1)]=value)
     nothing
 end

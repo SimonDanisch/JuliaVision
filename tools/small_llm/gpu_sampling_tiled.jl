@@ -8,8 +8,8 @@ import KernelInterface as KI
 import ..GPUSampling
 
 function partial_topk!(values,indices,logits,seen,presence::Float32,n::Int32,k::Int32)
-    vals=KI.localmemory(Float32,Val((256,)),Val(1))
-    ids=KI.localmemory(Int32,Val((256,)),Val(2))
+    vals=KI.localmemory(Float32,Val((256,)))
+    ids=KI.localmemory(Int32,Val((256,)))
     t=Int32(KI.get_local_id().x-1);block=Int32(KI.get_group_id().x-1)
     i=block*Int32(256)+t
     v=-Inf32;index=typemax(Int32)
@@ -53,9 +53,9 @@ function partial_topk!(values,indices,logits,seen,presence::Float32,n::Int32,k::
 end
 
 function merge_topk!(values,indices,partial_values,partial_indices,blocks::Int32,k::Int32)
-    vals=KI.localmemory(Float32,Val((256,)),Val(1))
-    ids=KI.localmemory(Int32,Val((256,)),Val(2))
-    cursors=KI.localmemory(Int32,Val((2048,)),Val(3))
+    vals=KI.localmemory(Float32,Val((256,)))
+    ids=KI.localmemory(Int32,Val((256,)))
+    cursors=KI.localmemory(Int32,Val((2048,)))
     t=Int32(KI.get_local_id().x-1)
     block=t
     while block<blocks

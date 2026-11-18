@@ -19,8 +19,8 @@ token the router refused (status not 0) are in no list; the combine writes that
 token as NaN without reading them.
 """
 function bucket_experts!(order,offsets,selected,status,ne::Int32,slots::Int32,::Val{TOPK}) where TOPK
-    counts=KI.localmemory(Int32,Val((257,)),Val(1))
-    tile=KI.localmemory(Int32,Val((BUCKET_TILE,)),Val(2))
+    counts=KI.localmemory(Int32,Val((257,)))
+    tile=KI.localmemory(Int32,Val((BUCKET_TILE,)))
     e=Int32(KI.get_local_id().x)-Int32(1)
     c=Int32(0)
     t0=Int32(0)

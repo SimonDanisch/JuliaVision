@@ -5,8 +5,8 @@
 
 function attention_grouped!(pm,ps,pa,q,kc,vc,position,nk::Int32,chunks::Int32,
                             ::Val{R},::Val{SG}) where {R,SG}
-    w=KI.localmemory(Float32,Val((128R,)),Val(1))
-    stat=KI.localmemory(Float32,Val((2R,)),Val(2))
+    w=KI.localmemory(Float32,Val((128R,)))
+    stat=KI.localmemory(Float32,Val((2R,)))
     t=Int32(KI.get_local_id().x)-Int32(1)
     wg=Int32(KI.get_group_id().x)-Int32(1)
     kh=wg÷chunks;chunk=wg%chunks;p0=chunk*Int32(64)
@@ -28,7 +28,7 @@ function attention_grouped!(pm,ps,pa,q,kc,vc,position,nk::Int32,chunks::Int32,
             for u in 1:256÷SG
                 dot=muladd(qr[j][u],kr[u],dot)
             end
-            KI.sub_group_reduce_add(dot)
+            KI.sub_group_reduce(+, dot)
         end
         if lane==0
             for j in 1:R

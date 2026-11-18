@@ -24,7 +24,7 @@ Base.close(features::Features)=(Mantle.free!(features.ids);nothing)
 
 function project!(query,logits,ids,width::Int32)
     lane=Int32(KI.get_local_id().x)-Int32(1)
-    partial=KI.localmemory(Float32,Val((256,)),Val(1))
+    partial=KI.localmemory(Float32,Val((256,)))
     total=0f0;i=lane+Int32(1)
     while i<=width
         @inbounds total+=logits[ids[i]+Int32(1)];i+=Int32(256)

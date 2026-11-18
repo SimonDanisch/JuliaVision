@@ -21,7 +21,7 @@ end
 function hadamard1024_out_batch_kernel!(
         out, halfcopy, x, signs, width::Int32, blocks::Int32,
         ::Val{COPYHALF}) where {COPYHALF}
-    sh = KI.localmemory(Float32, Val((1024,)), Val(1))
+    sh = KI.localmemory(Float32, Val((1024,)))
     t = Int32(KI.get_local_id().x - 1)
     wg = Int32(KI.get_group_id().x - 1)
     block = wg % blocks
@@ -65,7 +65,7 @@ end
 
 function gdn_permute_hadamard1024_batch_kernel!(
         out, x, signs, width::Int32, blocks::Int32)
-    sh = KI.localmemory(Float32, Val((1024,)), Val(1))
+    sh = KI.localmemory(Float32, Val((1024,)))
     t = Int32(KI.get_local_id().x - 1)
     wg = Int32(KI.get_group_id().x - 1)
     block = wg % blocks
@@ -130,7 +130,7 @@ end
 # columns, while input and output remain column-major just like the PTQ kernels.
 function rmsnorm_batch_kernel!(out, x, weight,
                                                  n::Int32, eps::Float32)
-    sh = KI.localmemory(Float32, Val((256,)), Val(1))
+    sh = KI.localmemory(Float32, Val((256,)))
     t = Int32(KI.get_local_id().x - 1)
     col = Int32(KI.get_group_id().x - 1)
     base = col * n
@@ -169,8 +169,8 @@ end
 function add_rmsnorm_hadamard_kernel!(xout, norm, had, xin, branch, weight, signs,
                                       n::Int32, eps::Float32,
                                       ::Val{HASBRANCH}, ::Val{SUBGROUP}) where {HASBRANCH,SUBGROUP}
-    sh = KI.localmemory(Float32, Val((1024,)), Val(1))
-    red = KI.localmemory(Float32, Val((256 ÷ SUBGROUP,)), Val(2))
+    sh = KI.localmemory(Float32, Val((1024,)))
+    red = KI.localmemory(Float32, Val((256 ÷ SUBGROUP,)))
     t = Int32(KI.get_local_id().x - 1)
     block = Int32(KI.get_group_id().x - 1)
     sum = 0f0
@@ -183,7 +183,7 @@ function add_rmsnorm_hadamard_kernel!(xout, norm, had, xin, branch, weight, sign
     end
     lane = t % Int32(SUBGROUP)
     subgroup = t ÷ Int32(SUBGROUP)
-    reduced = KI.sub_group_reduce_add(sum)
+    reduced = KI.sub_group_reduce(+, sum)
     lane == Int32(0) && (@inbounds red[subgroup + Int32(1)] = reduced)
     KI.barrier()
     total = 0f0
@@ -236,7 +236,7 @@ function add_rmsnorm_batch_kernel!(out, x, branch,
                                                      weight, n::Int32,
                                                      eps::Float32,
                                                      ::Val{SUBGROUP}) where {SUBGROUP}
-    sh = KI.localmemory(Float32, Val((256,)), Val(1))
+    sh = KI.localmemory(Float32, Val((256,)))
     t = Int32(KI.get_local_id().x - 1)
     col = Int32(KI.get_group_id().x - 1)
     base = col * n
@@ -253,7 +253,7 @@ function add_rmsnorm_batch_kernel!(out, x, branch,
     end
     lane = t % Int32(SUBGROUP)
     subgroup = t ÷ Int32(SUBGROUP)
-    reduced = DNNKernels.KI.sub_group_reduce_add(sum)
+    reduced = DNNKernels.KI.sub_group_reduce(+, sum)
     lane == Int32(0) && (sh[subgroup + Int32(1)] = reduced)
     KI.barrier()
     nsubgroups = Int32(256 ÷ SUBGROUP)
@@ -266,7 +266,7 @@ function add_rmsnorm_batch_kernel!(out, x, branch,
             v += sh[j + Int32(1)]
             j += Int32(SUBGROUP)
         end
-        total = DNNKernels.KI.sub_group_reduce_add(v)
+        total = DNNKernels.KI.sub_group_reduce(+, v)
         lane == Int32(0) && (sh[Int32(1)] = total)
     end
     KI.barrier()
@@ -293,7 +293,7 @@ const DENSE_ROWS_PER_WG = 4
 # 64 lanes: 9.7 us apiece on an M5, at 50 GB/s.
 function dense2_gemv_kernel!(out1, out2, w1, w2, x, K::Int32, M1::Int32,
                              ::Val{SUBGROUP}) where {SUBGROUP}
-    red = KI.localmemory(Float32, Val((256 ÷ SUBGROUP,)), Val(1))
+    red = KI.localmemory(Float32, Val((256 ÷ SUBGROUP,)))
     t = Int32(KI.get_local_id().x - 1)
     r = Int32(KI.get_group_id().x - 1)
     second = r >= M1
@@ -305,7 +305,7 @@ function dense2_gemv_kernel!(out1, out2, w1, w2, x, K::Int32, M1::Int32,
         acc = muladd(_weightf32(w[row * K + k + Int32(1)]), Float32(x[k + Int32(1)]), acc)
         k += Int32(256)
     end
-    s = KI.sub_group_reduce_add(acc)
+    s = KI.sub_group_reduce(+, acc)
     t % Int32(SUBGROUP) == Int32(0) && (@inbounds red[t ÷ Int32(SUBGROUP) + Int32(1)] = s)
     KI.barrier()
     if t == Int32(0)
@@ -326,7 +326,7 @@ function dense_gemv_batch_kernel!(out, weight, x,
                                                     K::Int32, M::Int32,
                                                     rowgroups::Int32,
                                                     ::Val{SUBGROUP}) where {SUBGROUP}
-    partial = KI.localmemory(Float32, Val((DENSE_ROWS_PER_WG * (64 ÷ SUBGROUP),)), Val(1))
+    partial = KI.localmemory(Float32, Val((DENSE_ROWS_PER_WG * (64 ÷ SUBGROUP),)))
     t = Int32(KI.get_local_id().x - 1)
     lane = t & Int32(63)
     sublane = t % Int32(SUBGROUP)
@@ -346,7 +346,7 @@ function dense_gemv_batch_kernel!(out, weight, x,
             k += Int32(64)
         end
     end
-    reduced = DNNKernels.KI.sub_group_reduce_add(acc)
+    reduced = DNNKernels.KI.sub_group_reduce(+, acc)
     if SUBGROUP == 64
         lane == Int32(0) && row < M &&
             (@inbounds out[col * M + row + Int32(1)] = eltype(out)(reduced))
@@ -386,8 +386,8 @@ const DENSE_MM_BK = 32
 function dense_mul_mm_kernel!(out, weight, x,
                                                 K::Int32, M::Int32, N::Int32,
                                                 mtiles::Int32)
-    atile = KI.localmemory(Float32, Val((DENSE_MM_BM * DENSE_MM_BK,)), Val(1))
-    btile = KI.localmemory(Float32, Val((DENSE_MM_BN * DENSE_MM_BK,)), Val(2))
+    atile = KI.localmemory(Float32, Val((DENSE_MM_BM * DENSE_MM_BK,)))
+    btile = KI.localmemory(Float32, Val((DENSE_MM_BN * DENSE_MM_BK,)))
     t = Int32(KI.get_local_id().x - 1)
     wg = Int32(KI.get_group_id().x - 1)
     mt = wg % mtiles
@@ -447,7 +447,7 @@ end
 function swiglu_hadamard1024_batch_kernel!(
         out, gate, up, signs, width::Int32,
         blocks::Int32)
-    sh = KI.localmemory(Float32, Val((1024,)), Val(1))
+    sh = KI.localmemory(Float32, Val((1024,)))
     t = Int32(KI.get_local_id().x - 1)
     wg = Int32(KI.get_group_id().x - 1)
     block = wg % blocks
@@ -555,7 +555,7 @@ function gated_delta_net_batch_kernel!(out, state,
         q, k, v, alpha, beta,
         dt_bias, a, z, norm_weight,
         eps::Float32, ntokens::Int32, nheads::Int32, nkeyheads::Int32)
-    sh = KI.localmemory(Float32, Val((512,)), Val(1))
+    sh = KI.localmemory(Float32, Val((512,)))
     col = Int32(KI.get_local_id().x - 1)
     head = Int32(KI.get_group_id().x - 1)
     keyhead = head % nkeyheads
@@ -635,7 +635,7 @@ function gated_delta_net_batch_kernel!(out, state,
 end
 
 function l2normalize_qk_batch_kernel!(q, k, eps::Float32)
-    sh = KI.localmemory(Float32, Val((256,)), Val(1))
+    sh = KI.localmemory(Float32, Val((256,)))
     d = Int32(KI.get_local_id().x - 1)
     group = Int32(KI.get_group_id().x - 1)
     base = group * Int32(128)
@@ -681,10 +681,10 @@ const GDN_COLS = 8
 @inline function _gdn_step(s::NTuple{C,NTuple{R,Float32}}, qv::NTuple{R,Float32},
                            kv::NTuple{R,Float32}, v, vb::Int32, decay::Float32,
                            b::Float32) where {C,R}
-    sk = ntuple(c -> KI.sub_group_reduce_add(decay * sum(s[c] .* kv)), Val(C))
+    sk = ntuple(c -> KI.sub_group_reduce(+, decay * sum(s[c] .* kv)), Val(C))
     delta = ntuple(c -> (@inbounds(Float32(v[vb + Int32(c)])) - sk[c]) * b, Val(C))
     s2 = ntuple(c -> ntuple(r -> muladd(decay, s[c][r], kv[r] * delta[c]), Val(R)), Val(C))
-    ys = ntuple(c -> KI.sub_group_reduce_add(sum(s2[c] .* qv)), Val(C))
+    ys = ntuple(c -> KI.sub_group_reduce(+, sum(s2[c] .* qv)), Val(C))
     return s2, ys
 end
 
@@ -730,7 +730,7 @@ end
 function gdn_norm_gate_batch_kernel!(out, z,
                                                         norm_weight,
                                                         eps::Float32)
-    sh = KI.localmemory(Float32, Val((128,)), Val(1))
+    sh = KI.localmemory(Float32, Val((128,)))
     d = Int32(KI.get_local_id().x - 1)
     group = Int32(KI.get_group_id().x - 1)
     head = group % Int32(48)
@@ -759,7 +759,7 @@ end
 # extract the sigmoid gate in one pass.
 function prepare_q_kernel!(q, gate, qfull, norm,
                                             position, theta_base::Float32, eps::Float32)
-    sh = KI.localmemory(Float32, Val((512,)), Val(1))
+    sh = KI.localmemory(Float32, Val((512,)))
     d = Int32(KI.get_local_id().x - 1)
     h = Int32(KI.get_group_id().x - 1)
     pos = Int32(position[1])
@@ -800,7 +800,7 @@ end
 function prepare_q_batch_kernel!(q, gate, qfull, norm,
                                                   position, theta_base::Float32,
                                                   eps::Float32)
-    sh = KI.localmemory(Float32, Val((512,)), Val(1))
+    sh = KI.localmemory(Float32, Val((512,)))
     d = Int32(KI.get_local_id().x - 1)
     group = Int32(KI.get_group_id().x - 1)
     token = group ÷ Int32(24)
@@ -845,7 +845,7 @@ function prepare_kv_kernel!(kcache, vcache, kscale, vscale,
                                              kproj, vproj,
                                              norm, position,
                                              theta_base::Float32, eps::Float32)
-    sh = KI.localmemory(Float32, Val((512,)), Val(1))
+    sh = KI.localmemory(Float32, Val((512,)))
     d = Int32(KI.get_local_id().x - 1)
     h = Int32(KI.get_group_id().x - 1)
     pos = Int32(position[1])
@@ -927,7 +927,7 @@ end
 function prepare_kv_batch_kernel!(kcache, vcache, kscale, vscale,
         kproj, vproj, norm, position,
         theta_base::Float32, eps::Float32)
-    sh = KI.localmemory(Float32, Val((512,)), Val(1))
+    sh = KI.localmemory(Float32, Val((512,)))
     d = Int32(KI.get_local_id().x - 1)
     group = Int32(KI.get_group_id().x - 1)
     token = group ÷ Int32(4)
@@ -1042,7 +1042,7 @@ end
 # reassigns is boxed, and a boxed value is a dynamic call on the device.
 @inline _qrow(q, base::Int32, ::Val{DL}) where {DL} =
     ntuple(e -> @inbounds(Float32(q[base + Int32(e)])), Val(DL))
-@inline _scores6(qr::NTuple{6}, kv) = ntuple(j -> KI.sub_group_reduce_add(sum(qr[j] .* kv)), Val(6))
+@inline _scores6(qr::NTuple{6}, kv) = ntuple(j -> KI.sub_group_reduce(+, sum(qr[j] .* kv)), Val(6))
 @inline _accum6(acc::NTuple{6,Float32}, w, pl::Int32, v::Float32) = ntuple(Val(6)) do j
     muladd(@inbounds(w[Int32(j - 1) * Int32(ATTN_CHUNK) + pl + Int32(1)]), v, acc[j])
 end
@@ -1097,8 +1097,8 @@ function attention_partial_kernel!(pmax, psum, pacc, q, kcache, vcache,
                                    kscale, vscale, position, nchunks::Int32,
                                    ::Val{SUBGROUP}) where {SUBGROUP}
     # scores, then the softmax weights in place: six heads x ATTN_CHUNK
-    w = KI.localmemory(Float32, Val((6 * ATTN_CHUNK,)), Val(1))
-    stat = KI.localmemory(Float32, Val((12,)), Val(2))
+    w = KI.localmemory(Float32, Val((6 * ATTN_CHUNK,)))
+    stat = KI.localmemory(Float32, Val((12,)))
     t = Int32(KI.get_local_id().x - 1)
     lane = t % Int32(SUBGROUP)
     sg = t ÷ Int32(SUBGROUP)
@@ -1230,10 +1230,10 @@ end
 
 function attention_prefill_kernel!(out, q, gate, kcache, vcache, kscale, vscale,
                                    position, ntokens::Int32)
-    qs = KI.localmemory(Float32, Val((ATTN_TOKENS * 6 * 256,)), Val(1))
-    w = KI.localmemory(Float32, Val((ATTN_TOKENS * 6 * 64,)), Val(2))
+    qs = KI.localmemory(Float32, Val((ATTN_TOKENS * 6 * 256,)))
+    w = KI.localmemory(Float32, Val((ATTN_TOKENS * 6 * 64,)))
     # per query: running max | running sum | this chunk's max | rescale factor
-    stat = KI.localmemory(Float32, Val((96,)), Val(3))
+    stat = KI.localmemory(Float32, Val((96,)))
     t = Int32(KI.get_local_id().x - 1)
     wg = Int32(KI.get_group_id().x - 1)
     kvh = wg & Int32(3)
@@ -1367,8 +1367,8 @@ const ARGMAX_PARTS = 256
 end
 
 function argmax_partial_kernel!(pv, pidx, x, n::Int32)
-    vals = KI.localmemory(Float32, Val((256,)), Val(1))
-    idxs = KI.localmemory(Int32, Val((256,)), Val(2))
+    vals = KI.localmemory(Float32, Val((256,)))
+    idxs = KI.localmemory(Int32, Val((256,)))
     t = Int32(KI.get_local_id().x - 1)
     wg = Int32(KI.get_group_id().x - 1)
     per = (n + Int32(ARGMAX_PARTS - 1)) >> Int32(trailing_zeros(ARGMAX_PARTS))
@@ -1393,8 +1393,8 @@ function argmax_partial_kernel!(pv, pidx, x, n::Int32)
 end
 
 function argmax_final_kernel!(best, pv, pidx)
-    vals = KI.localmemory(Float32, Val((256,)), Val(1))
-    idxs = KI.localmemory(Int32, Val((256,)), Val(2))
+    vals = KI.localmemory(Float32, Val((256,)))
+    idxs = KI.localmemory(Int32, Val((256,)))
     t = Int32(KI.get_local_id().x - 1)
     _, j = _argmax_group(vals, idxs, t, @inbounds(pv[t + Int32(1)]), @inbounds(pidx[t + Int32(1)]))
     t == Int32(0) && (@inbounds best[1] = j)

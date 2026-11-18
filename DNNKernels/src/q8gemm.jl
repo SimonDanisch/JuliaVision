@@ -14,8 +14,8 @@ for cfg in ((2, 1, 2, 2, 32, 8), (2, 2, 2, 2, 32, 8), (2, 2, 2, 2, 64, 8),
         function $name(
                 C, Q, S, B, bias, epi,
                 ::Val{M}, ::Val{N}, ::Val{K}) where {M,N,K}
-            sA = KI.localmemory(Mantle.GemmV2, Val(($LDA2*$BK,)), Val(1))
-            sB = KI.localmemory(Mantle.GemmV2, Val(($LDB2*$BN,)), Val(2))
+            sA = KI.localmemory(Mantle.GemmV2, Val(($LDA2*$BK,)))
+            sB = KI.localmemory(Mantle.GemmV2, Val(($LDB2*$BN,)))
             tid = Int32(KI.get_local_id().x) - Int32(1)
             blk = Int32(KI.get_group_id().x) - Int32(1)
             tm = (blk % Int32(M÷$BM)) * Int32($BM)
@@ -281,8 +281,8 @@ function q8gemm_pipelined_kernel!(C, Q, S, B, bias, epi, ::Val{M}, ::Val{N}, ::V
                                   ::Val{CFG}) where {M,N,K,CFG}
     # (m, k) at m*(BK+8) + k and (k, n) at n*(BK+8) + k, in 8-byte vectors. Sizes
     # from the type parameters, never a local: see `flash.jl` on `@localmem`.
-    sA = KI.localmemory(Q8_H4, Val((16 * CFG[1] * CFG[3] * (CFG[5] + 8) ÷ 4,)), Val(1))
-    sB = KI.localmemory(Q8_H4, Val((16 * CFG[2] * CFG[4] * (CFG[5] + 8) ÷ 4,)), Val(2))
+    sA = KI.localmemory(Q8_H4, Val((16 * CFG[1] * CFG[3] * (CFG[5] + 8) ÷ 4,)))
+    sB = KI.localmemory(Q8_H4, Val((16 * CFG[2] * CFG[4] * (CFG[5] + 8) ÷ 4,)))
     STM, STN, WM, WN, BK = CFG
     BM, BN, WG = 16STM * WM, 16STN * WN, 32WM * WN
     RS4 = Int32((BK + 8) ÷ 4)

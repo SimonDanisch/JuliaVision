@@ -704,7 +704,7 @@ this transpose strided.
 """
 function transposecast_f32_f16!(out, src,
                                                    M::Int32, N::Int32)
-    tile = KI.localmemory(Float32, Val((33, 32)), Val(1))
+    tile = KI.localmemory(Float32, Val((33, 32)))
     tx, ty = Tuple(KI.get_local_id())
     gx, gy, gz = Tuple(KI.get_group_id())
     n0 = Int32(gx - 1) * Int32(32)
@@ -735,7 +735,7 @@ end
 for T in (Float16, Float32)
     @eval function $(Symbol("transposecopy_", nameof(T), "!"))(
             out, src, M::Int32, N::Int32)
-        tile = KI.localmemory($(nameof(T)), Val((33, 32)), Val(1))
+        tile = KI.localmemory($(nameof(T)), Val((33, 32)))
         tx, ty = Tuple(KI.get_local_id())
         gx, gy, gz = Tuple(KI.get_group_id())
         n0 = Int32(gx - 1) * Int32(32)
@@ -773,7 +773,7 @@ both reads and the destination write are coalesced.
 """
 function transposeadd_f16_f32_f32!(out, a, b,
                                                       M::Int32, N::Int32)
-    tile = KI.localmemory(Float32, Val((33, 32)), Val(1))
+    tile = KI.localmemory(Float32, Val((33, 32)))
     tx, ty = Tuple(KI.get_local_id())
     gx, gy, gz = Tuple(KI.get_group_id())
     n0 = Int32(gx - 1) * Int32(32)
@@ -806,7 +806,7 @@ window stages.
 """
 function transposeadd_f16_dense_f16!(out, a, b,
                                                         M::Int32, N::Int32)
-    tile = KI.localmemory(Float16, Val((33, 32)), Val(1))
+    tile = KI.localmemory(Float16, Val((33, 32)))
     tx, ty = Tuple(KI.get_local_id())
     gx, gy, gz = Tuple(KI.get_group_id())
     n0 = Int32(gx - 1) * Int32(32)

@@ -248,8 +248,8 @@ Mantle places is.
 function ptq1_mul_rows_kernel!(out, data, x, bias, M::Int32, K::Int32,
                                ::Val{HASBIAS}, ::Val{S}, ::Val{DB}) where {HASBIAS,S,DB}
     V4 = NTuple{4,VecElement{Float32}}
-    xs = KI.localmemory(V4, Val((32 * S * (DB ? 2 : 1),)), Val(1))
-    sh = KI.localmemory(Float32, Val((PTQ1_TILE * S,)), Val(2))
+    xs = KI.localmemory(V4, Val((32 * S * (DB ? 2 : 1),)))
+    sh = KI.localmemory(Float32, Val((PTQ1_TILE * S,)))
     _ptq1_rows_tile!(out, reinterpret(UInt32, data), reinterpret(V4, x), xs, sh, bias, M, K,
                      Int32(KI.get_group_id().x - 1), Val(HASBIAS), Val(S), Val(DB))
     return nothing
@@ -265,8 +265,8 @@ Bonsai's FFN gate and up as one launch instead of two: 196 to 184 us on a Radeon
 function ptq1_mul_rows2_kernel!(out1, data1, out2, data2, x, M1::Int32, M2::Int32, K::Int32,
                                 ::Val{S}, ::Val{DB}) where {S,DB}
     V4 = NTuple{4,VecElement{Float32}}
-    xs = KI.localmemory(V4, Val((32 * S * (DB ? 2 : 1),)), Val(1))
-    sh = KI.localmemory(Float32, Val((PTQ1_TILE * S,)), Val(2))
+    xs = KI.localmemory(V4, Val((32 * S * (DB ? 2 : 1),)))
+    sh = KI.localmemory(Float32, Val((PTQ1_TILE * S,)))
     x4 = reinterpret(V4, x)
     tile = Int32(KI.get_group_id().x - 1)
     tiles1 = (M1 + Int32(PTQ1_TILE - 1)) >> Int32(6)
@@ -417,7 +417,7 @@ function ptq1_mul_cols_kernel!(out, data, x, bias, M::Int32, K::Int32,
     T = eltype(x)
     x4 = reinterpret(NTuple{4,VecElement{T}}, x)
     x2 = reinterpret(NTuple{2,VecElement{T}}, x)
-    sh = KI.localmemory(Float32, Val((PTQ1_TILE * S * NC,)), Val(1))
+    sh = KI.localmemory(Float32, Val((PTQ1_TILE * S * NC,)))
     slot = _ptq1_slot()
     part = slot >> Int32(6)
     r = slot & Int32(PTQ1_TILE - 1)
@@ -479,8 +479,8 @@ function ptq1_mul_mm_kernel!(out, data, x,
                                                 M::Int32, K::Int32, N::Int32,
                                                 mtiles::Int32)
     data32 = reinterpret(UInt32, data)
-    atile = KI.localmemory(Float32, Val((PTQ1_MM_BM * PTQ1_MM_BK,)), Val(1))
-    btile = KI.localmemory(Float32, Val((PTQ1_MM_BN * PTQ1_MM_BK,)), Val(2))
+    atile = KI.localmemory(Float32, Val((PTQ1_MM_BM * PTQ1_MM_BK,)))
+    btile = KI.localmemory(Float32, Val((PTQ1_MM_BN * PTQ1_MM_BK,)))
 
     t = Int32(KI.get_local_id().x - 1)
     wg = Int32(KI.get_group_id().x - 1)
@@ -759,8 +759,8 @@ function ptq1_coopmat_kernel!(
         C, data, B, ::Val{M}, ::Val{N}, ::Val{K}) where {M,N,K}
     lda = Int32(PTQ1_COOP_BM + PTQ1_COOP_PAD)
     ldb = Int32(PTQ1_COOP_BK + PTQ1_COOP_PAD)
-    sA = KI.localmemory(Float16, Val(((PTQ1_COOP_BM + PTQ1_COOP_PAD) * PTQ1_COOP_BK,)), Val(1))
-    sB = KI.localmemory(Float16, Val(((PTQ1_COOP_BK + PTQ1_COOP_PAD) * PTQ1_COOP_BN,)), Val(2))
+    sA = KI.localmemory(Float16, Val(((PTQ1_COOP_BM + PTQ1_COOP_PAD) * PTQ1_COOP_BK,)))
+    sB = KI.localmemory(Float16, Val(((PTQ1_COOP_BK + PTQ1_COOP_PAD) * PTQ1_COOP_BN,)))
 
     data32 = reinterpret(UInt32, data)
     tid = Int32(KI.get_local_id().x - 1)
@@ -856,7 +856,7 @@ function hadamard1024_kernel!(x, signs, width::Int32,
                                                blocks::Int32,
                                                ::Val{HASSIGNS},
                                                ::Val{INVERSE}) where {HASSIGNS,INVERSE}
-    sh = KI.localmemory(Float32, Val((1024,)), Val(1))
+    sh = KI.localmemory(Float32, Val((1024,)))
     t = Int32(KI.get_local_id().x - 1)
     wg = Int32(KI.get_group_id().x - 1)
     block = wg % blocks

@@ -53,7 +53,7 @@ function layernorm_kernel!(out, mean, rstd, a, γ,
                                              β, C::Int32, eps::Float32,
                                              ::Val{WG}, ::Val{HASG}, ::Val{HASB}) where
                                             {WG,HASG,HASB}
-    red = KI.localmemory(Float32, Val((WG,)), Val(1))
+    red = KI.localmemory(Float32, Val((WG,)))
     g = KI.get_group_id().x - 1
     t = KI.get_local_id().x - 1
     base = g * Int(C)
@@ -455,7 +455,7 @@ closed by construction rather than narrowed.
 function rmsnorm_kernel!(out, rstd, a, γ,
                                            C::Int32, eps::Float32,
                                            ::Val{HASG}) where {HASG}
-    red = KI.localmemory(Float32, Val((LN_WG,)), Val(1))
+    red = KI.localmemory(Float32, Val((LN_WG,)))
     g = KI.get_group_id().x - 1
     t = KI.get_local_id().x - 1
     base = g * Int(C)
@@ -551,7 +551,7 @@ function groupedrms_kernel!(out, a, γ, C::Int32,
     # were the constant, so launching this at any smaller group read `red` past
     # what the live lanes wrote -- NaN out, and fast, which is how a group-size
     # sweep can look like a 4.9x that is not there.
-    red = KI.localmemory(Float32, Val((WG,)), Val(1))
+    red = KI.localmemory(Float32, Val((WG,)))
     g = KI.get_group_id().x - 1
     t = KI.get_local_id().x - 1
     base = g * Int(C)
@@ -614,7 +614,7 @@ end
 function rmsrope_kernel!(out, a, γ, cs, sn, abase::Int32, hs::Int32, ts::Int32,
                          NG::Int32, eps::Float32, ::Val{C}, ::Val{NH}, ::Val{MIDROUND},
                          ::Val{WG}, ::Val{T}) where {C,NH,MIDROUND,WG,T}
-    red = KI.localmemory(Float32, Val((WG,)), Val(1))
+    red = KI.localmemory(Float32, Val((WG,)))
     g = Int32(KI.get_group_id().x) - Int32(1)
     t = Int32(KI.get_local_id().x) - Int32(1)
     s = g ÷ Int32(NH)
@@ -700,7 +700,7 @@ workgroups on a 40-CU device — 50 to 110 ms a norm on FLUX.2-klein's decoder.
 """
 function groupnorm_partial_kernel!(part, a, n::Int32, chunk::Int32, nchunks::Int32,
                                    ::Val{WG}) where {WG}
-    red = KI.localmemory(Float32, Val((WG,)), Val(1))
+    red = KI.localmemory(Float32, Val((WG,)))
     w = Int32(KI.get_group_id().x - 1)
     t = Int32(KI.get_local_id().x - 1)
     j = w % nchunks

@@ -250,8 +250,8 @@ end
 # One workgroup. The share is at the sampler's temperature, before presence.
 function removed_share!(state,removed,other,logits,allowed,active,n::Int32,temperature::Float32,capacity::Int32)
     t=Int32(KI.get_local_id().x)
-    shared=KI.localmemory(Float32,Val((256,)),Val(1))
-    cut=KI.localmemory(Float32,Val((256,)),Val(2))
+    shared=KI.localmemory(Float32,Val((256,)))
+    cut=KI.localmemory(Float32,Val((256,)))
     live=@inbounds active[1]!=0 && state[1]!=0
     m=-Inf32;i=t
     while live && i<=n

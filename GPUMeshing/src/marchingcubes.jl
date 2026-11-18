@@ -496,7 +496,7 @@ end
 """The inclusive sum of `x` over the workgroup up to this thread. Every thread of
 the workgroup must call it."""
 @inline function groupscan(x::Int32, lid::Int32)
-    tmp = KI.localmemory(Int32, Val((GROUP,)), Val(1))
+    tmp = KI.localmemory(Int32, Val((GROUP,)))
     @inbounds tmp[lid] = x
     KI.barrier()
     offset = Int32(1)
@@ -513,8 +513,8 @@ end
 """The sum of `x` over a workgroup of `N` threads, on its first thread. Every
 thread of the workgroup must call it."""
 @inline function groupsum(x::Int32, lid::Int32, ::Val{N}) where {N}
-    partial = KI.localmemory(Int32, Val((N,)), Val(2))
-    s = KI.sub_group_reduce_add(x)
+    partial = KI.localmemory(Int32, Val((N,)))
+    s = KI.sub_group_reduce(+, x)
     KI.get_sub_group_local_id() == UInt32(1) && (@inbounds partial[Int32(KI.get_sub_group_id())] = s)
     KI.barrier()
     total = Int32(0)

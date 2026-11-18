@@ -61,8 +61,8 @@ end
 
 function masked_batch_gemm!(C,A,B,
         ::Val{M},::Val{N},::Val{K},as,bs) where {M,N,K}
-    sa = KI.localmemory(Mantle.GemmV2, Val((72*32,)), Val(1))
-    sb = KI.localmemory(Mantle.GemmV2, Val((24*128,)), Val(2))
+    sa = KI.localmemory(Mantle.GemmV2, Val((72*32,)))
+    sb = KI.localmemory(Mantle.GemmV2, Val((24*128,)))
     tid=Int32(KI.get_local_id().x)-Int32(1)
     block=Int32(KI.get_group_id().x)-Int32(1)
     batch=block÷Int32((M÷128)*(N÷128))

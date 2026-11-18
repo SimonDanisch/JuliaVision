@@ -151,11 +151,11 @@ function dense_small_unrolled!(out,W,x,k::Int32,m::Int32,::Val{LANES},::Val{SG},
             i+=Int32(LANES)
         end
     end
-    acc=KI.sub_group_reduce_add(a0)
+    acc=KI.sub_group_reduce(+, a0)
     if SG==LANES
         lane==0&&row<m&&(@inbounds out[row+Int32(1)]=acc)
     else
-        partial=KI.localmemory(Float32,Val((WG÷SG,)),Val(1))
+        partial=KI.localmemory(Float32,Val((WG÷SG,)))
         lid%Int32(SG)==0&&(@inbounds partial[lid÷Int32(SG)+Int32(1)]=acc)
         KI.barrier()
         if lane==0&&row<m
@@ -195,7 +195,7 @@ function dense_small_pair32!(out,W,x,k::Int32,m::Int32,::Val{WG}) where WG
             end
         end
     end
-    lo=KI.sub_group_reduce_add(a);hi=KI.sub_group_reduce_add(b)
+    lo=KI.sub_group_reduce(+, a);hi=KI.sub_group_reduce(+, b)
     if lane==0&&row<m
         total=0f0;total+=lo;total+=hi
         @inbounds out[row+Int32(1)]=total
@@ -241,7 +241,7 @@ end
 boundary_norm!(out,x,branch,weight,n,eps,add,sg)=boundary_norm_impl!(out,x,branch,weight,out,out,n,eps,add,sg,Val(0),Val(false))
 boundary_norm_q8!(out,x,branch,weight,q,ds,n,eps,add,sg,width)=boundary_norm_impl!(out,x,branch,weight,q,ds,n,eps,add,sg,width,Val(true))
 function boundary_norm_impl!(out,x,branch,weight,q,ds,n::Int32,eps::Float32,::Val{ADD},::Val{SG},::Val{WIDTH},::Val{Q8}) where {ADD,SG,WIDTH,Q8}
-    sh=KI.localmemory(Float32,Val((256,)),Val(1));t=Int32(KI.get_local_id().x)-Int32(1)
+    sh=KI.localmemory(Float32,Val((256,)));t=Int32(KI.get_local_id().x)-Int32(1)
     total=0f0;i=t
     while i<n
         @inbounds v=x[i+Int32(1)]
@@ -265,7 +265,7 @@ function boundary_norm_impl!(out,x,branch,weight,q,ds,n::Int32,eps::Float32,::Va
     end
     KI.barrier();scale=inv(sqrt((@inbounds sh[Int32(1)])/Float32(n)+eps));i=t
     if Q8
-        normalized=KI.localmemory(Float32,Val((WIDTH,)),Val(2))
+        normalized=KI.localmemory(Float32,Val((WIDTH,)))
         while i<n
             @inbounds begin
                 value=x[i+Int32(1)]*scale*weight[i+Int32(1)]
@@ -337,7 +337,7 @@ function routed_q4_tuned!(out,W,xq,ds,selected,status,m::Int32,ne::Int32,topk::I
     if SG>=LANES
         acc=sum_row(acc,Val(LANES))
     else
-        partial=KI.localmemory(Float32,Val((WG,)),Val(1))
+        partial=KI.localmemory(Float32,Val((WG,)))
         @inbounds partial[lid+Int32(1)]=acc
         KI.barrier();stride=Int32(LANES÷2)
         while stride>0

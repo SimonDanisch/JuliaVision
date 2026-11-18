@@ -211,7 +211,7 @@ the shape of a pairwise sum rather than a running one.
 function rowstats!(mean, var, x, n::Int32, ::Val{G}) where {G}
     l = Int32(KI.get_local_id().x)
     r = Int32(KI.get_group_id().x)
-    acc = KI.localmemory(Float32, Val((G,)), Val(1))
+    acc = KI.localmemory(Float32, Val((G,)))
     s = 0f0
     i = l
     @inbounds while i <= n

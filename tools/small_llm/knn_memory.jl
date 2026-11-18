@@ -42,7 +42,7 @@ Base.close(memory::Memory)=(foreach(Mantle.free!,(memory.keys,memory.labels,memo
 
 function distances!(scores,keys,query,width::Int32)
     lane=Int32(KI.get_local_id().x)-Int32(1);record=Int32(KI.get_group_id().x)-Int32(1)
-    partial=KI.localmemory(Float32,Val((256,)),Val(1));value=0f0
+    partial=KI.localmemory(Float32,Val((256,)));value=0f0
     d=lane
     while d<width
         @inbounds delta=Float32(keys[record*width+d+Int32(1)])-Float32(query[d+Int32(1)])
@@ -73,8 +73,8 @@ end
 
 function normalize!(stats,status,logits,values,n::Int32,k::Int32,temperature::Float32)
     lane=Int32(KI.get_local_id().x)-Int32(1)
-    partial=KI.localmemory(Float32,Val((256,)),Val(1))
-    invalid=KI.localmemory(Int32,Val((256,)),Val(2))
+    partial=KI.localmemory(Float32,Val((256,)))
+    invalid=KI.localmemory(Int32,Val((256,)))
     maximum=-Inf32;bad=Int32(0);i=lane+Int32(1)
     while i<=n
         @inbounds x=logits[i]

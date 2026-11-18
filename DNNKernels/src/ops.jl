@@ -351,12 +351,12 @@ const UNARY_FUSED = Dict{String,Any}(
 """
 Exponentiation by squaring.
 
-`x^n` with a *runtime* integer `n` converts to a float exponent and lowers to
-the device `pow()`, which is NaN for a negative base - while Julia's CPU `^`
-special-cases integral exponents and returns the right answer. A literal `x^2`
-also folds to `x*x` and hides the difference. `key_proj` squares a conv output
-that is mostly negative (big_modules.py KeyProjection), so on GPU the whole
-shrinkage term came back NaN.
+Base's `^(::Float32, ::Integer)` squares in Float64, which Metal does not have and
+which runs at a fraction of the Float32 rate elsewhere; this squares in the
+argument's own type, exactly as `x * x * ...` would. It must keep the sign of a
+negative base: `key_proj` squares a conv output that is mostly negative
+(big_modules.py KeyProjection), and a device `pow` of a negative base once made
+the whole shrinkage term NaN.
 
 Written without recursion: SPIR-V rejects an entry point whose call graph has a
 cycle, so `inv(intpow(x, -n))` fails to validate rather than to run.
@@ -849,11 +849,11 @@ The `K` largest of each slice of `a`, sorted, for an axis too long for
 function topk_large_kernel!(vals, inds, a, ::Val{WG}, ::Val{K}, pre, n, ::Val{WANTVALS}) where {WG, K, WANTVALS}
     lt, = Tuple(KI.get_local_id())
     grp, = Tuple(KI.get_group_id())
-    hist = KI.localmemory(UInt32, Val((WG,)), Val(1))
-    state = KI.localmemory(UInt32, Val((3,)), Val(2))      # prefix, mask, still wanted
-    above = KI.localmemory(Int32, Val((WG,)), Val(3))
-    equal = KI.localmemory(Int32, Val((WG,)), Val(4))
-    cand = KI.localmemory(Int32, Val((K,)), Val(5))
+    hist = KI.localmemory(UInt32, Val((WG,)))
+    state = KI.localmemory(UInt32, Val((3,)))      # prefix, mask, still wanted
+    above = KI.localmemory(Int32, Val((WG,)))
+    equal = KI.localmemory(Int32, Val((WG,)))
+    cand = KI.localmemory(Int32, Val((K,)))
     @inbounds if lt == 1
         state[1] = UInt32(0); state[2] = UInt32(0); state[3] = UInt32(K)
     end
@@ -961,7 +961,7 @@ function softmax_kernel!(out, a, ::Val{WG}, pre, n) where {WG}
     lt, = Tuple(KI.get_local_id())
     grp, = Tuple(KI.get_group_id())
     T = eltype(out)
-    sh = KI.localmemory(Float32, Val((WG,)), Val(1))
+    sh = KI.localmemory(Float32, Val((WG,)))
     # Values that have to survive a `@synchronize` need `@private` storage —
     # a plain local is not guaranteed to on the CPU backend.
     keep = StaticArrays.MArray{Tuple{2}, Float32}(undef)
@@ -1049,7 +1049,7 @@ const SEGREDUCE_WG = 256
 function segreduce_kernel!(out, a, f, combine, init::A, post, ::Val{WG}, n) where {A,WG}
     lt, = Tuple(KI.get_local_id())
     grp, = Tuple(KI.get_group_id())
-    sh = KI.localmemory(A, Val((WG,)), Val(1))
+    sh = KI.localmemory(A, Val((WG,)))
     @inbounds begin
         base = (grp - 1) * n
         acc = init

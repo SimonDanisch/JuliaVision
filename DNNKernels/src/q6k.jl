@@ -416,10 +416,10 @@ kqgemv_kernels(::Q6KMatrix) = Q6K_GEMV_KERNELS
 end
 
 @inline q6k_dot(L::UVec4, H::UVec4, x::UVec4, ls, hs) =
-    KI.dot4x8(q6k_signed(q6k_q(L[1].value, H[1].value, ls, hs)), x[1].value) +
-    KI.dot4x8(q6k_signed(q6k_q(L[2].value, H[2].value, ls, hs)), x[2].value) +
-    KI.dot4x8(q6k_signed(q6k_q(L[3].value, H[3].value, ls, hs)), x[3].value) +
-    KI.dot4x8(q6k_signed(q6k_q(L[4].value, H[4].value, ls, hs)), x[4].value)
+    Lava.dot4x8(q6k_signed(q6k_q(L[1].value, H[1].value, ls, hs)), x[1].value) +
+    Lava.dot4x8(q6k_signed(q6k_q(L[2].value, H[2].value, ls, hs)), x[2].value) +
+    Lava.dot4x8(q6k_signed(q6k_q(L[3].value, H[3].value, ls, hs)), x[3].value) +
+    Lava.dot4x8(q6k_signed(q6k_q(L[4].value, H[4].value, ls, hs)), x[4].value)
 
 const Q6K_GEMV_KERNELS = Dict{Tuple{Int,Int},Any}()
 for N in 1:8, R in (1, 2, 4)

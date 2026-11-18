@@ -74,7 +74,7 @@ function routed_q4_gemv!(out,Q,xq,xds,selected,status,m::Int32,ne::Int32,topk::I
     else
         # A software Vulkan subgroup can be 8 lanes. Reduce the same logical
         # 32-lane row through shared memory, without a second CPU algorithm.
-        partial=KI.localmemory(Float32,Val((256,)),Val(1))
+        partial=KI.localmemory(Float32,Val((256,)))
         @inbounds partial[lid+Int32(1)]=acc
         KI.barrier()
         stride=Int32(16)

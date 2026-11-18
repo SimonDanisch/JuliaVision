@@ -93,10 +93,10 @@ function attn_flash_rows!(out, q, k, v, scale::Float32,
     # miscompiles an `@localmem` sized by a local binding (see `flash.jl`).
     # K rows are padded by 8 halves, which keeps them 16-byte aligned and puts
     # the sixteen columns a K fragment reads in different banks.
-    kv = KI.localmemory(FLASHROWS_H4, Val((32 * (E + 8) ÷ 4,)), Val(1))   # K, then V
-    sw = KI.localmemory(Float32, Val((NW * 16 * 33,)), Val(2))            # scores, (r, c) at r*33 + c
-    pw = KI.localmemory(FLASHROWS_H4, Val((NW * 16 * 32 ÷ 4,)), Val(3))   # P, (r, c) at r*32 + c
-    aw = KI.localmemory(Float32, Val((NW * 16,)), Val(4))                 # a row's factor
+    kv = KI.localmemory(FLASHROWS_H4, Val((32 * (E + 8) ÷ 4,)))   # K, then V
+    sw = KI.localmemory(Float32, Val((NW * 16 * 33,)))            # scores, (r, c) at r*33 + c
+    pw = KI.localmemory(FLASHROWS_H4, Val((NW * 16 * 32 ÷ 4,)))   # P, (r, c) at r*32 + c
+    aw = KI.localmemory(Float32, Val((NW * 16,)))                 # a row's factor
     KS4 = Int32((E + 8) ÷ 4)
     SS = Int32(33)
     PS4 = Int32(8)

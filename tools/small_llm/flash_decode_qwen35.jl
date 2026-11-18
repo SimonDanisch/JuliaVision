@@ -194,8 +194,8 @@ end
 function attention_flash!(pm,ps,pa,q,kc,vc,ksc,vsc,position,nk::Int32,splits::Int32,vr::Val{R},vsg::Val{SG},::Val{G},kf,vf) where {R,SG,G}
     # A wave takes P positions for all R heads: N=P*R values, half a subgroup.
     ve=Val(256÷SG);vp=Val(SG÷R÷2);vn=Val(SG÷2);NW=256÷SG;P=SG÷R÷2;N=SG÷2;WH=NW÷G
-    wacc=KI.localmemory(Float32,Val((256R*G,)),Val(1))
-    wstat=KI.localmemory(Float32,Val((2*(256÷SG)*R,)),Val(2))
+    wacc=KI.localmemory(Float32,Val((256R*G,)))
+    wstat=KI.localmemory(Float32,Val((2*(256÷SG)*R,)))
     t=Int32(KI.get_local_id().x)-Int32(1)
     wg=Int32(KI.get_group_id().x)-Int32(1)
     kgroup=wg÷splits;sp=wg%splits
@@ -306,8 +306,8 @@ qwords(::Q4Rows)=32
 
 # Head `h` of the K and V vectors at `src` (0-based) into the rows of `pos`.
 @inline function prepare_kv_quant_at!(kq,ks,vq,vs,k,v,norm,pos::Int32,nk::Int32,theta::Float32,eps::Float32,h::Int32,src::Int32,fmt)
-    sh=KI.localmemory(Float32,Val((512,)),Val(1))
-    am=KI.localmemory(Float32,Val((512,)),Val(2))
+    sh=KI.localmemory(Float32,Val((512,)))
+    am=KI.localmemory(Float32,Val((512,)))
     d=Int32(KI.get_local_id().x)-Int32(1)
     base=src+h*Int32(256)
     @inbounds begin

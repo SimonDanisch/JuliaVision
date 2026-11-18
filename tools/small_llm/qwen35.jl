@@ -92,7 +92,7 @@ function repeat_qk!(q, k, conv, heads::Int32, keyheads::Int32)
     nothing
 end
 function prepare_kv!(kc, vc, k, v, norm, position, nk::Int32, theta::Float32, eps::Float32)
-    sh=KI.localmemory(Float32,Val((512,)),Val(1))
+    sh=KI.localmemory(Float32,Val((512,)))
     d=Int32(KI.get_local_id().x)-Int32(1)
     h=Int32(KI.get_group_id().x)-Int32(1)
     base=h*Int32(256)
@@ -129,7 +129,7 @@ end
 # No sequence-square buffer, host readback, or allocations occur per token.
 function attention_partial!(pm, ps, pa, q, kc, vc, position, nk::Int32,
                             ratio::Int32, chunks::Int32, ::Val{SG}) where SG
-    w=KI.localmemory(Float32,Val((256,)),Val(1))
+    w=KI.localmemory(Float32,Val((256,)))
     t=Int32(KI.get_local_id().x)-Int32(1)
     wg=Int32(KI.get_group_id().x)-Int32(1)
     h=wg÷chunks; chunk=wg%chunks; p0=chunk*Int32(64)
@@ -147,7 +147,7 @@ function attention_partial!(pm, ps, pa, q, kc, vc, position, nk::Int32,
                 d+=Int32(SG)
             end
         end
-        dot=KI.sub_group_reduce_add(dot)
+        dot=KI.sub_group_reduce(+, dot)
         lane==0 && (@inbounds w[p+Int32(1)]=p<n ? dot*0.0625f0 : -Inf32)
         p+=Int32(256÷SG)
     end

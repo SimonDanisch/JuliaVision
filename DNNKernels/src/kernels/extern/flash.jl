@@ -182,13 +182,13 @@ function attn_flash!(out, q, k, v, scale,
     #
     # (E, ·) so the reduction over `e` walks contiguous shared memory, which is
     # also the order the operands already have in global memory.
-    qs = KI.localmemory(Float32, Val((E, BQ)), Val(1))
-    ks = KI.localmemory(Float32, Val((E, BK)), Val(2))
-    vs = KI.localmemory(Float32, Val((E, BK)), Val(3))
-    ss = KI.localmemory(Float32, Val((BQ, BK)), Val(4))
-    ms = KI.localmemory(Float32, Val((BQ,)), Val(5))
-    ls = KI.localmemory(Float32, Val((BQ,)), Val(6))
-    cs = KI.localmemory(Float32, Val((BQ,)), Val(7))  # this block's rescale factor, per row
+    qs = KI.localmemory(Float32, Val((E, BQ)))
+    ks = KI.localmemory(Float32, Val((E, BK)))
+    vs = KI.localmemory(Float32, Val((E, BK)))
+    ss = KI.localmemory(Float32, Val((BQ, BK)))
+    ms = KI.localmemory(Float32, Val((BQ,)))
+    ls = KI.localmemory(Float32, Val((BQ,)))
+    cs = KI.localmemory(Float32, Val((BQ,)))  # this block's rescale factor, per row
 
     acc = StaticArrays.MArray{Tuple{div(BQ * E, NT)}, Float32}(undef)
     T = Float32                    # only for the arithmetic below
@@ -237,10 +237,12 @@ function attn_flash!(out, q, k, v, scale,
             if tid <= BQ
                 mo = ms[tid]
                 mb = T(-Inf)
+                # `max_fast`: the native maximum; scores are finite or the `-Inf` of a
+                # masked key, so Julia's NaN and signed-zero handling buys nothing here
                 for ki in 1:BK
-                    mb = max(mb, ss[tid, ki])
+                    mb = max_fast(mb, ss[tid, ki])
                 end
-                mn = max(mo, mb)
+                mn = max_fast(mo, mb)
                 # A row that has seen nothing finite yet must not produce NaN
                 # from `exp(-Inf - -Inf)`; the guard keeps it at zero weight.
                 c = isfinite(mo) ? exp(mo - mn) : zero(T)
@@ -607,8 +609,8 @@ function attn_flash_cm_spatial4!(
     # are the same values, and are only ever used for index arithmetic. The pad
     # columns are written by nothing and read by nothing: staging covers the real
     # extent and no 16-wide tile starts inside the pad.
-    qs  = KI.localmemory(Float16, Val(((EP + EPAD) * BR,)), Val(1))   # (e, r) at r*EPS + e
-    kvs = KI.localmemory(Float16, Val(((EP + EPAD) * BC,)), Val(2))   # (e, c) at c*EPS + e — K, then V
+    qs  = KI.localmemory(Float16, Val(((EP + EPAD) * BR,)))   # (e, r) at r*EPS + e
+    kvs = KI.localmemory(Float16, Val(((EP + EPAD) * BC,)))   # (e, c) at c*EPS + e — K, then V
     EPS = EP + EPAD
     # The same argument for the r-major pair, which the tensor cores reach at a
     # column stride of `BR` fp32. Bank = `(BR·c + r) % 32`, so `BR % 32 == 0` puts
@@ -642,28 +644,28 @@ function attn_flash_cm_spatial4!(
     # an output whose own rms is 5.2e-3, i.e. 0.026%. Off anyway, because it
     # changes the numbers every model gets for 1% of a denoising step.
     SACC = S16 ? Float16 : Float32
-    ss  = KI.localmemory(SACC, Val(((BR + RPAD) * BC,)), Val(3))      # (r, c) at c*BRS + r
-    ps  = KI.localmemory(Float16, Val((BC * BR,)), Val(4))            # (r, c) at r*BC + c
+    ss  = KI.localmemory(SACC, Val(((BR + RPAD) * BC,)))      # (r, c) at c*BRS + r
+    ps  = KI.localmemory(Float16, Val((BC * BR,)))            # (r, c) at r*BC + c
     # `REGO == false`: this is `O`, and it persists across key blocks.
     # `REGO == true`:  this is one key block's `P·V`, and `O` lives in `acco`.
-    pvs = KI.localmemory(Float32, Val(((BR + RPAD) * EP,)), Val(5))   # (r, e) at e*BRS + r
-    ms  = KI.localmemory(Float32, Val((BR,)), Val(6))
-    ls  = KI.localmemory(Float32, Val((BR,)), Val(7))
-    cs  = KI.localmemory(Float32, Val((BR,)), Val(8))
+    pvs = KI.localmemory(Float32, Val(((BR + RPAD) * EP,)))   # (r, e) at e*BRS + r
+    ms  = KI.localmemory(Float32, Val((BR,)))
+    ls  = KI.localmemory(Float32, Val((BR,)))
+    cs  = KI.localmemory(Float32, Val((BR,)))
     # Shared-memory ballast — the other half of the `BALLAST` diagnostic, and the
     # one that works. Registers cannot be forced upward: the driver has its own
     # occupancy target and caps itself at 128 (two 256-thread workgroups per SM)
     # no matter how many live values it is handed. Shared memory it cannot
     # negotiate, so padding the footprint is the only way to hold everything else
     # fixed and vary residency alone.
-    shpad = KI.localmemory(Float32, Val((SHPAD < 1 ? 1 : SHPAD,)), Val(9))
+    shpad = KI.localmemory(Float32, Val((SHPAD < 1 ? 1 : SHPAD,)))
     # Did any row's running max move this block? One word, and it decides
     # whether `O` has to be rescaled at all — see the loop below.
-    grew = KI.localmemory(Float32, Val((1,)), Val(10))
+    grew = KI.localmemory(Float32, Val((1,)))
     # Did any row's one-pass attempt overflow fp16? Workgroup-wide, because
     # the retry has to be taken by every row or they end up on different
     # references — see the softmax below.
-    redo = KI.localmemory(Float32, Val((1,)), Val(11))
+    redo = KI.localmemory(Float32, Val((1,)))
 
     # `O` in registers: `BR*EP/NT` floats per thread, 20 for the shipped tiling.
     # Written out as `Float32` rather than through a local `T`, because Lava
@@ -1076,7 +1078,7 @@ function attn_flash_cm_spatial4!(
                 # `onep` requires `kb > 0` — so no `-Inf - -Inf` arises.
                 for ci in 0:(BC - 1)
                     s = flashscore(ss[1 + tid + ci * BRS], scale, mask, q0+tid+1, kwin+ci+1, h, b)
-                    mb = max(mb, s)
+                    mb = max_fast(mb, s)
                     p = exp(s - mo)
                     ps[1 + ci + tid * BC] = Float16(p)
                     sm += p
@@ -1113,9 +1115,9 @@ function attn_flash_cm_spatial4!(
                 mo = ms[1 + tid]
                 mb = -Inf32
                 for ci in 0:(BC - 1)
-                    mb = max(mb, flashscore(ss[1 + tid + ci * BRS], scale, mask, q0+tid+1, kwin+ci+1, h, b))
+                    mb = max_fast(mb, flashscore(ss[1 + tid + ci * BRS], scale, mask, q0+tid+1, kwin+ci+1, h, b))
                 end
-                mn = max(mo, mb)
+                mn = max_fast(mo, mb)
                 # A row that has seen nothing finite must not make NaN out of
                 # exp(-Inf - -Inf); it stays at zero weight.
                 cr = isfinite(mo) ? exp(mo - mn) : 0.0f0
@@ -1136,7 +1138,7 @@ function attn_flash_cm_spatial4!(
                 # the whole point — it is what lets the pass above read each score
                 # once.
                 mo = ms[1 + tid]
-                mn = max(mo, mb)
+                mn = max_fast(mo, mb)
                 cr = exp(mo - mn)
                 ms[1 + tid] = mn
                 ls[1 + tid] = (ls[1 + tid] + sm) * cr

@@ -116,10 +116,10 @@ It measured the same as row-major V (69.5 against 69.0 ms, Float16, 32 rows).
 function attention_prefill!(out,qh,gate,kc,vc,ksc,vsc,start,n::Int32,nk::Int32,splits::Int32,pm,ps,po,
         ::Val{R},::Val{NP},::Val{QS},kf,vf,::Val{PARTIAL},::Val{VT}) where {R,NP,QS,PARTIAL,VT}
     # Sizes from the type parameters, never from a local (see `attn_flash_rows!`).
-    kv=KI.localmemory(PREFILL_H4,Val((max(PREFILL_BC*PREFILL_KS4,VT ? 256*PREFILL_VT4 : 0),)),Val(1))   # K, then V
-    sw=KI.localmemory(Float32,Val((NP*QS*16*33,)),Val(2))                 # partial scores, (r, c) at r*33 + c
-    pw=KI.localmemory(PREFILL_H4,Val((NP*16*8,)),Val(3))                  # P, (r, c) at r*32 + c
-    aw=KI.localmemory(Float32,Val((NP*16,)),Val(4))                       # a row's factor
+    kv=KI.localmemory(PREFILL_H4,Val((max(PREFILL_BC*PREFILL_KS4,VT ? 256*PREFILL_VT4 : 0),)))   # K, then V
+    sw=KI.localmemory(Float32,Val((NP*QS*16*33,)))                 # partial scores, (r, c) at r*33 + c
+    pw=KI.localmemory(PREFILL_H4,Val((NP*16*8,)))                  # P, (r, c) at r*32 + c
+    aw=KI.localmemory(Float32,Val((NP*16,)))                       # a row's factor
     NT=Int32(32QS*NP)
     ED=256÷QS                    # head columns a subgroup holds
     EQ=Int32(ED÷4)               # ... in H4
@@ -370,7 +370,7 @@ end
 # chunk, one workgroup a (head, token), each token at its own position. The
 # decode kernels stay as they are: they are what bit-exact chunks reproduce.
 function prepare_q_chunk!(q,gate,qfull,norm,positions,theta_base::Float32,eps::Float32,nqh::Int32)
-    sh=KI.localmemory(Float32,Val((512,)),Val(1))
+    sh=KI.localmemory(Float32,Val((512,)))
     d=Int32(KI.get_local_id().x)-Int32(1)
     t=Int32(KI.get_group_id().x)-Int32(1)
     h=t%nqh;tok=t÷nqh
@@ -410,7 +410,7 @@ function prepare_q_chunk!(q,gate,qfull,norm,positions,theta_base::Float32,eps::F
 end
 
 function prepare_kv_chunk!(kc,vc,k,v,norm,positions,nk::Int32,theta::Float32,eps::Float32)
-    sh=KI.localmemory(Float32,Val((512,)),Val(1))
+    sh=KI.localmemory(Float32,Val((512,)))
     d=Int32(KI.get_local_id().x)-Int32(1)
     t=Int32(KI.get_group_id().x)-Int32(1)
     h=t%nk;tok=t÷nk

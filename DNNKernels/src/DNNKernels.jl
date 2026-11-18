@@ -40,6 +40,8 @@ import KernelInterface as KI
 # so the type is the one Lava lowers either way.
 import StaticArrays
 using LinearAlgebra: mul!, transpose
+# the native minimum/maximum for hot loops whose operands are never NaN (`@fastmath min`)
+using Base.FastMath: min_fast, max_fast
 using Random
 import AcceleratedKernels as AK
 import Atomix

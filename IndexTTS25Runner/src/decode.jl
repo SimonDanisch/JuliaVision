@@ -76,7 +76,7 @@ weight is loaded once for all `NB` vectors, partials reduce over the subgroup
                                                    a1, a2, a3, a4) where {NR,BLOCK,NB,SUB}
     nsub = cld(BLOCK, SUB)
     quote
-        parts = KI.localmemory(Float32, Val(($(NR * NB * nsub),)), Val(1))
+        parts = KI.localmemory(Float32, Val(($(NR * NB * nsub),)))
         tid = Int32(KI.get_local_id().x) - Int32(1)
         grp = Int32(KI.get_group_id().x) - Int32(1)
         n0 = grp * Int32($NR)
@@ -105,7 +105,7 @@ weight is loaded once for all `NB` vectors, partials reduce over the subgroup
             end
             k += Int32($(4 * BLOCK))
         end
-        Base.Cartesian.@nexprs $NR r -> Base.Cartesian.@nexprs $NB b -> red_r_b = KI.sub_group_reduce_add(acc_r_b)
+        Base.Cartesian.@nexprs $NR r -> Base.Cartesian.@nexprs $NB b -> red_r_b = KI.sub_group_reduce(+, acc_r_b)
         @inbounds if lane == Int32(0)
             Base.Cartesian.@nexprs $NR r -> Base.Cartesian.@nexprs $NB b -> begin
                 parts[sub * Int32($(NR * NB)) + Int32((r - 1) * $NB + b)] = red_r_b
@@ -140,7 +140,7 @@ end
 """`LayerNorm` over each column of `h` (one workgroup a column), eps 1e-5, with
 weight and bias the columns of `wb`."""
 function layernorm!(xn, h, wb, ::Val{G}) where {G}
-    acc = KI.localmemory(Float32, Val((G,)), Val(1))
+    acc = KI.localmemory(Float32, Val((G,)))
     l = Int32(KI.get_local_id().x)
     b = Int32(KI.get_group_id().x)
     s = 0f0
@@ -189,9 +189,9 @@ item `t` scores position `chunk·64 + t`, then, as dimension `t`, sums the chunk
 values weighted by `exp(score - max)`. Chunks past the slot do nothing.
 """
 function attnpartial!(pmax, psum, pacc, q, kc, vc, src, slot, ::Val{MAXCHUNKS}) where {MAXCHUNKS}
-    w = KI.localmemory(Float32, Val((CHUNK,)), Val(1))
-    qs = KI.localmemory(Float32, Val((CHUNK,)), Val(2))
-    red = KI.localmemory(Float32, Val((CHUNK,)), Val(3))
+    w = KI.localmemory(Float32, Val((CHUNK,)))
+    qs = KI.localmemory(Float32, Val((CHUNK,)))
+    red = KI.localmemory(Float32, Val((CHUNK,)))
     t = Int32(KI.get_local_id().x) - Int32(1)
     wg = Int32(KI.get_group_id().x) - Int32(1)
     c = wg % Int32(MAXCHUNKS)

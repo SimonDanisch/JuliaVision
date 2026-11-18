@@ -9,7 +9,7 @@ const State=ReasoningBudget.State
 # overwrite NaN/+Inf/all-masked raw logits. One workgroup, one status writer.
 function raw_validity!(status,logits,n::Int32)
     lane=Int32(KI.get_local_id().x)-Int32(1)
-    partial=KI.localmemory(Int32,Val((512,)),Val(1))
+    partial=KI.localmemory(Int32,Val((512,)))
     bad=Int32(0);finite=Int32(0);i=lane+Int32(1)
     while i<=n
         @inbounds x=logits[i]

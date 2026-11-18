@@ -73,9 +73,9 @@ the `4H` axis.
 function lstm_kernel!(
         out, Gx, WhhT, bhh, h0, c0,
         T::Int, rowoff::Int, ::Val{H}, ::Val{REV}) where {H,REV}
-    gates = KI.localmemory(Float32, Val((4H,)), Val(1))
-    hs = KI.localmemory(Float32, Val((H,)), Val(2))
-    cs = KI.localmemory(Float32, Val((H,)), Val(3))
+    gates = KI.localmemory(Float32, Val((4H,)))
+    hs = KI.localmemory(Float32, Val((H,)))
+    cs = KI.localmemory(Float32, Val((H,)))
 
     g = KI.get_local_id().x                 # 1 .. 4H, one per gate
     @inbounds if g <= H

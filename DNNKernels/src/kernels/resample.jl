@@ -193,7 +193,7 @@ for T in (Float16, Float32)
     @eval function $(Symbol("maxpool2transpose_pitched_", nameof(T), "!"))(
             out, src, off::Int32, batchstride::Int32,
             xstride::Int32, ystride::Int32, OW::Int32, OH::Int32, C::Int32)
-        tile = KI.localmemory($(nameof(T)), Val((33, 32)), Val(1))
+        tile = KI.localmemory($(nameof(T)), Val((33, 32)))
         tx, ty = Tuple(KI.get_local_id())
         gx, gy, gz = Tuple(KI.get_group_id())
         c0 = Int32(gx - 1) * Int32(32)

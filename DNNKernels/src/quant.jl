@@ -835,7 +835,7 @@ for RG in (1, 2, 4, 8, 16, 32, 64, 128, 256)
     @eval function $kname(C, q32, x, sc,
                                             bias, MG::Int32, M::Int32, K::Int32,
                                             ::Val{HASBIAS}) where {HASBIAS}
-        sh = KI.localmemory(Float32, Val((Q8WG * 4,)), Val(1))
+        sh = KI.localmemory(Float32, Val((Q8WG * 4,)))
         t = KI.get_local_id().x - 1
         wg = KI.get_group_id().x - 1
         r = Int32(t % $RG)                    # row-group within the workgroup

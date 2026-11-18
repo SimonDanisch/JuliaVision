@@ -171,8 +171,8 @@ function cfgratio!(ratio, x, pos, neg, a::Float32, b, w::Float32, wneg::Float32,
         m2v += dv * (v - mv)
         i += G
     end
-    stats = KI.localmemory(Float32, Val((4, G)), Val(1))
-    counts = KI.localmemory(Int32, Val((G,)), Val(2))
+    stats = KI.localmemory(Float32, Val((4, G)))
+    counts = KI.localmemory(Int32, Val((G,)))
     @inbounds stats[1, l], stats[2, l], stats[3, l], stats[4, l] = mu, m2u, mv, m2v
     @inbounds counts[l] = k
     KI.barrier()
