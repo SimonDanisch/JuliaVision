@@ -115,7 +115,7 @@ end
 if get(ENV, "INDEXTTS25_TEST_GPU", "true") == "true"
     include("packing.jl")
     @testset "complete inference against fixed-noise upstream runs" begin
-        dev = isempty(SELECT_DEVICE) ? Mantle.Device() : Mantle.LavaDevice(select = SELECT_DEVICE)
+        dev = isempty(SELECT_DEVICE) ? Mantle.Device() : Mantle.Device(SELECT_DEVICE)
         testpacking(dev)
         for german in (false, true)
             cases = german ? ("de_greedy", "de_sample", "de_emoclip") :

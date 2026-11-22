@@ -16,8 +16,8 @@ exactly 64 MiB (which is `POOL_LARGE_THRESHOLD`, so it does not bypass the pool)
      A 2 KiB median packs fine.
   2. **allocate and drop each immediately** — pure transient churn. Grows the
      pool to the *whole* working set and leaves **every block empty**. Nothing
-     returns them: `reclaim_empty_pool_blocks!` is documented as running "only on
-     the OOM retry path", and past `POOL_SOFT_CAP` the allocator calls
+     returns them unasked: empty blocks went back only on the OOM retry path
+     (`Mantle.trim_gpu_pool!` does it on request), and past `POOL_SOFT_CAP` the allocator calls
      `collect_for_pool!` — a garbage collection, which cannot help when the
      memory is already unreferenced and merely unreclaimed — and then cuts a new
      block anyway.
@@ -26,7 +26,7 @@ exactly 64 MiB (which is `POOL_LARGE_THRESHOLD`, so it does not bypass the pool)
      none of it is reclaimable, because a block is only freeable when *every*
      tenant is dead and the resident tensors are scattered one per block.
 
-Pattern 3 is the residual. `reclaim_empty_pool_blocks!` recovers the wholly
+Pattern 3 is the residual. `Mantle.trim_gpu_pool!` recovers the wholly
 transient blocks — 51 of 63 on SAM 2, taking it from **7.9x the resident set to
 1.50x for 52 ms**, once, at load — and can do nothing about the rest, because the
 pool has no notion of separating a short-lived allocation from one that lives as
@@ -59,12 +59,12 @@ not reproduce it — they upload 21–239 entries and strand nothing — so the 
 to check are the large ones: SAM 2, MatAnyone, Whisper's 2.55 GB fp32 encoder.
 """
 
-using KernelAbstractions, Lava, Printf
+using KernelAbstractions, Printf
 import Mantle
 const KA = KernelAbstractions
 
 const MIB = 1024 * 1024
-const BLOCK_MIB = 64        # Lava's POOL_BLOCK_SIZE
+const BLOCK_MIB = 64        # Mantle's pool block size
 
 """
 SAM 2.1's checkpoint distribution, or a synthetic stand-in with the same
@@ -85,9 +85,8 @@ function sizes_from(path)
 end
 
 backend = Mantle.Device()
-ctx = Mantle.vk_context()
-bq = ctx.default_bq
-blocks() = length(Mantle.pool(ctx).blocks)
+bq = Mantle.batchqueue(backend)
+blocks() = Mantle.gpu_memory_usage(backend).pool_blocks
 
 sizes = sizes_from(get(ENV, "POOL_PROBE_SIZES", "/tmp/sam2_sizes.txt"))
 total = sum(sizes)
@@ -101,20 +100,20 @@ Run one pattern with the pool quiesced before and after, so the numbers describe
 the pattern rather than whatever ran before it.
 """
 function trial(label, f)
-    Mantle.reclaim_empty_pool_blocks!(bq)
+    Mantle.trim_gpu_pool!(backend)
     before = blocks()
     keep = f()
     KA.synchronize(backend)
     GC.gc(true)
-    Lava.drain_deferred_frees!(bq)
+    Mantle.drain!(bq)
     grew = blocks() - before
-    n, bytes = Mantle.reclaim_empty_pool_blocks!(bq)
+    n, bytes = Mantle.trim_gpu_pool!(backend)
     @printf("%-38s grew %3d blocks (%5d MiB), %3d empty (%5.0f MiB), %3d PINNED\n",
             label, grew, grew * BLOCK_MIB, n, bytes / MIB, grew - n)
     keep === nothing || empty!(keep)
     GC.gc(true)
-    Lava.drain_deferred_frees!(bq)
-    Mantle.reclaim_empty_pool_blocks!(bq)
+    Mantle.drain!(bq)
+    Mantle.trim_gpu_pool!(backend)
     return grew - n
 end
 
