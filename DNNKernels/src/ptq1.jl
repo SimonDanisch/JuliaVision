@@ -141,12 +141,14 @@ ptq1_parts(M::Integer) = clamp(prevpow(2, max(1, 768 ÷ cld(M, PTQ1_TILE))), 4, 
 # integer part and the rest as its fraction: the integer recurrence
 # `(b * 3) >> 8`, `b = (b * 3) & 0xff`, in float form.
 #
-# In HALF precision, and exactly: every value is a multiple of 1/256 with |y| < 2,
-# nine bits of significand, and half has eleven. So this is bit-identical to the
-# single-precision chain and 6-8% faster on an M5. It needs no device feature the
-# kernel did not already use, since the block scale is a Float16 too.
-@inline function ptq1_trit(f::Float16, acc::Float32, x::Float32)
-    y = muladd(f, Float16(3), Float16(-1))
+# The recurrence is exact in both precisions: every value is a multiple of 1/256
+# with |y| < 2. Half is faster on an M5. On Vulkan and WebGPU, Float32 avoids
+# Lava's integer emulation of Float16 rounding between operations.
+@inline ptq1_trit_type(data) = Float16
+@inline ptq1_trit_type(::Lava.PointerArray) = Float32
+
+@inline function ptq1_trit(f::T, acc::Float32, x::Float32) where {T<:Union{Float16,Float32}}
+    y = muladd(f, T(3), T(-1))
     t = floor(y)
     return y - t, muladd(Float32(t), x, acc)
 end
@@ -174,15 +176,15 @@ end
 # consecutive elements: one float4. Word 6's two bytes hold four trits each, e = 120
 # + j + 2n, and the scale is its high half. Unrolled, so every `x` read is a
 # constant offset from `xb`.
-@inline function _ptq1_block(acc::Float32, ws, last::UInt32, xs, xb::Int32)
+@inline function _ptq1_block(::Type{T}, acc::Float32, ws, last::UInt32, xs, xb::Int32) where {T}
     scale = Float32(reinterpret(Float16, UInt16(last >> 16)))
     a0 = 0f0; a1 = 0f0; a2 = 0f0; a3 = 0f0
     Base.Cartesian.@nexprs 6 q -> begin
         word = ws[q]
-        f0 = Float16(word & 0xff) * Float16(1 / 256)
-        f1 = Float16((word >> 8) & 0xff) * Float16(1 / 256)
-        f2 = Float16((word >> 16) & 0xff) * Float16(1 / 256)
-        f3 = Float16(word >> 24) * Float16(1 / 256)
+        f0 = T(word & 0xff) * T(1 / 256)
+        f1 = T((word >> 8) & 0xff) * T(1 / 256)
+        f2 = T((word >> 16) & 0xff) * T(1 / 256)
+        f3 = T(word >> 24) * T(1 / 256)
         Base.Cartesian.@nexprs 5 n -> begin
             # float4 q - 1 + 4(n - 1) for words 0-3, 16 + q - 1 + 2(n - 1) for 4-5
             v = @inbounds xs[xb + Int32(q <= 4 ? q - 1 + 4 * (n - 1) : 15 + q + 2 * (n - 1))]
@@ -192,8 +194,8 @@ end
             f3, a3 = ptq1_trit(f3, a3, v[4].value)
         end
     end
-    g0 = Float16(last & 0xff) * Float16(1 / 256)
-    g1 = Float16((last >> 8) & 0xff) * Float16(1 / 256)
+    g0 = T(last & 0xff) * T(1 / 256)
+    g1 = T((last >> 8) & 0xff) * T(1 / 256)
     va = @inbounds xs[xb + Int32(30)]
     vb = @inbounds xs[xb + Int32(31)]
     g0, a0 = ptq1_trit(g0, a0, va[1].value); g1, a1 = ptq1_trit(g1, a1, va[2].value)
@@ -284,6 +286,7 @@ end
 # One workgroup's tile of the decode column; see `ptq1_mul_rows_kernel!`.
 @inline function _ptq1_rows_tile!(out, data32, x4, xs, sh, bias, M::Int32, K::Int32, tile::Int32,
                                   ::Val{HASBIAS}, ::Val{S}, ::Val{DB}) where {HASBIAS,S,DB}
+    T = ptq1_trit_type(data32)
     slot = _ptq1_slot()
     part = slot >> Int32(6)
     r = slot & Int32(PTQ1_TILE - 1)
@@ -304,7 +307,7 @@ end
             xn = _ptq1_x4(x4, nb * Int32(32) + slot, nx4)
             wsn, lastn = _ptq1_words(data32, row, nb + part, blocks)
             b0 + part < blocks &&
-                (acc = _ptq1_block(acc, ws, last, xs, (buf * Int32(S) + part) * Int32(32) + Int32(1)))
+                (acc = _ptq1_block(T, acc, ws, last, xs, (buf * Int32(S) + part) * Int32(32) + Int32(1)))
             buf = Int32(1) - buf
             stager && (@inbounds xs[buf * Int32(32 * S) + slot + Int32(1)] = xn)
             KI.barrier()
@@ -317,7 +320,7 @@ end
             # The words before the barrier, so they are in flight while it waits.
             ws, last = _ptq1_words(data32, row, b0 + part, blocks)
             KI.barrier()
-            b0 + part < blocks && (acc = _ptq1_block(acc, ws, last, xs, part * Int32(32) + Int32(1)))
+            b0 + part < blocks && (acc = _ptq1_block(T, acc, ws, last, xs, part * Int32(32) + Int32(1)))
             KI.barrier()
             b0 += Int32(S)
         end
@@ -338,10 +341,21 @@ end
 end
 
 # The decode column's launch: (ndrange, group, Val(S), Val(DB)).
-function ptq1_rows_launch(M::Integer, K::Integer)
+function ptq1_rows_launch(M::Integer, K::Integer, dev = nothing)
     S = PTQ1_DECODE_PARTS
-    (cld(M, PTQ1_TILE) * PTQ1_TILE * S, PTQ1_TILE * S, Val(S),
-     Val(K ÷ PTQ1_QK >= PTQ1_DECODE_DB_BLOCKS))
+    double_buffer = K ÷ PTQ1_QK >= PTQ1_DECODE_DB_BLOCKS
+    # Long, narrow products benefit from more K-parts on WebGPU. On the 7900
+    # XTX, Bonsai's 5120 × 17408 down projection took 132 µs with eight parts
+    # and single-buffered staging versus 230 µs with four parts and two buffers.
+    if double_buffer && ptq1_parts(M) >= 8 && dev !== nothing &&
+       Mantle.syncbackend(dev) isa Mantle.WebGPUAPI &&
+       KI.max_work_group_size(dev) >= 8 * PTQ1_TILE &&
+       first(KI.max_work_group_dims(dev)) >= 8 * PTQ1_TILE
+        S = 8
+        double_buffer = false
+    end
+    group = PTQ1_TILE * S
+    (cld(M, PTQ1_TILE) * group, group, Val(S), Val(double_buffer))
 end
 
 """
@@ -371,7 +385,7 @@ Declare the decode column `out = A * x` into graph `g` through
 function ptq1_rows!(g, out, A::PTQ1Matrix, x; name::AbstractString)
     eltype(x)===Float32 || throw(ArgumentError("PTQ1 decode rows require Float32 activations"))
     M, K = size(A)
-    nd, group, S, DB = ptq1_rows_launch(M, K)
+    nd, group, S, DB = ptq1_rows_launch(M, K, g.dev)
     Mantle.dispatch!(g, ptq1_mul_rows_kernel!,
         (out, A.data, x, A.data, Int32(M), Int32(K), Val(false), S, DB), nd; group, name)
     return nothing
@@ -584,7 +598,7 @@ function ptq1mul!(ctx, out, A::PTQ1Matrix, x, bias=nothing)
     elseif N == 1
         eltype(x) === Float32 || throw(ArgumentError(
             "the PTQ1 decode column reads Float32 activations, got $(eltype(x))"))
-        nd, group, SD, DB = ptq1_rows_launch(M, K)
+        nd, group, SD, DB = ptq1_rows_launch(M, K, Mantle.todevice(ctx.backend))
         harnesslaunch!(ctx.backend, ptq1_mul_rows_kernel!,
             out, Mantle.storage(A.data), x,
             bias === nothing ? Mantle.storage(A.data) : bias,
