@@ -5708,7 +5708,8 @@ function emitop!(emitctx::EmitCtx, op::Op, ::Val{Symbol("convolution.default")})
     BS_K, BS_NPQ, BS_CRS, WG, TS_K, TS_NPQ = convtiles(Cout, NPQ; cores)
     nbk = cld(Cout, BS_K)
     nbn = cld(NPQ, BS_NPQ)
-    splitk = convsplit(nbk, nbn, cld(CRS, BS_CRS); cores)
+    # The split accumulates into the same Float32 buffer.
+    splitk = M.atomicfloatadd(emitctx.dev) ? convsplit(nbk, nbn, cld(CRS, BS_CRS); cores) : 1
 
     # An fp32 destination with no fused activation can take the atomics itself;
     # anything else needs the scratch. Declared, not allocated.

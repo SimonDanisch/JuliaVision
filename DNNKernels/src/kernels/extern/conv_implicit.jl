@@ -149,8 +149,9 @@ function convolution_igemm!(ctx, out, x, w, bias, stride, padding, dilation; act
     BS_K, BS_NPQ, BS_CRS, WG, TS_K, TS_NPQ = convtiles(Cout, NPQ; cores = ctx.dev.cores)
     nbk = cld(Cout, BS_K)
     nbn = cld(NPQ, BS_NPQ)
-    splitk = convsplit(nbk, nbn, cld(CRS, BS_CRS))
     backend = ctx.backend
+    # The split accumulates into the same Float32 buffer.
+    splitk = M.atomicfloatadd(M.todevice(backend)) ? convsplit(nbk, nbn, cld(CRS, BS_CRS)) : 1
     # Split-K accumulates with `Atomix.@atomic +=` on the destination, and
     # Vulkan 1.3 has no fp16 atomic add (`AtomicFloat16AddEXT` is not in the
     # allowed capability set), so an fp16 output accumulates into an fp32 scratch
