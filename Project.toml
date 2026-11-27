@@ -77,6 +77,6 @@ QwenImageRunner = {path = "QwenImageRunner"}
 RIFERunner = {path = "RIFERunner"}
 SAM2Runner = {path = "SAM2Runner"}
 WhisperRunner = {path = "WhisperRunner"}
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
 Raycore = {url = "https://github.com/JuliaGeometry/Raycore.jl", rev = "51fc53c325f0015adea2166a947ca3f69851a65d"}
-Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/lava-refactor"}
+Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/webgpu"}

@@ -27,8 +27,8 @@ VulkanCore = "2"
 [sources]
 DNNKernels = {url = "https://github.com/SimonDanisch/JuliaVision.git", rev = "sd/mantle-dev", subdir = "DNNKernels"}
 GPUFiltering = {url = "https://github.com/SimonDanisch/JuliaVision.git", rev = "sd/mantle-dev", subdir = "GPUFiltering"}
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
-Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/lava-refactor"}
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
+Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/webgpu"}
 
 [extras]
 PNGFiles = "f57f5aa1-a3ce-4bc8-8ab9-96f992907883"
