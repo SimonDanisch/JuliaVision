@@ -181,3 +181,51 @@ end
         OIDNRunner.release!(d)
     end
 end
+
+@testset "Float32 device graph refreshes exposure on replay" begin
+    ref = DNNKernels.readsafetensors(joinpath(exports, "pipeline-reference.safetensors"))
+    rgb = OIDNRunner.RGB{Float32}
+    function pixels(v, make)
+        return [make(v[x, y, 1, 1], v[x, y, 2, 1], v[x, y, 3, 1])
+                for x in axes(v, 1), y in axes(v, 2)]
+    end
+    color = pixels(ref["color"], rgb)
+    albedo = pixels(ref["albedo"], rgb)
+    normal = pixels(ref["normal"], tuple)
+    expected = dropdims(ref["output"]; dims = 4)
+    d = OIDNDenoiser(; precision = Float32, tilesize = 256)
+    buffers = Mantle.Buffer[]
+    try
+        dev = Mantle.todevice(d.backend)
+        for image in (fill(zero(rgb), size(color)), color, albedo, normal)
+            push!(buffers, Mantle.Buffer(dev, image))
+        end
+        out, c, a, n = Mantle.storage.(buffers)
+        function check(reference)
+            OIDNRunner.denoise!(d, out, c, a, n)
+            got = [getfield(p, k) for p in Array(out), k in (:r, :g, :b)]
+            @test sqrt(sum(abs2, got .- reference) / sum(abs2, reference)) < 2f-4
+        end
+        OIDNRunner.prepare_denoise!(d, out, c, a, n)
+        @test Array(out) == fill(zero(rgb), size(color))
+        plan = d.workspace[:denoise_graph].plan
+        check(expected)
+        @test d.workspace[:denoise_graph].plan === plan
+        copyto!(c, map(p -> rgb(2p.r, 2p.g, 2p.b), color))
+        check(2 .* expected)
+        @test d.workspace[:denoise_graph].plan === plan
+
+        # The second tile reads pixels from the first tile's output region.
+        extend(img) = [img[mod1(x, size(img, 1)), mod1(y, size(img, 2))] for x in 1:272, y in 1:32]
+        for image in (fill(zero(rgb), 272, 32), extend(color), extend(albedo), extend(normal))
+            push!(buffers, Mantle.Buffer(dev, image))
+        end
+        out, c, a, n = Mantle.storage.(buffers[5:8])
+        OIDNRunner.denoise!(d, out, c, a, n; clean_aux = true)
+        OIDNRunner.denoise!(d, c, c, a, n; clean_aux = true)
+        @test Array(c) ≈ Array(out)
+    finally
+        OIDNRunner.release!(d)
+        foreach(Mantle.free!, buffers)
+    end
+end

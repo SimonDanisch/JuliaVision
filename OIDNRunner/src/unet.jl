@@ -325,6 +325,70 @@ function output_kernel!(dst, Y, ::Val{MODE}, ::Val{CO}, ::Val{TW}, ax, ay, x0, y
     return nothing
 end
 
+@inline exposure_value(scale::Float32) = scale
+@inline exposure_value(scale) = @inbounds scale[1]
+
+"""
+Write one tile's planar Float32 network input from the
+full-resolution images. The image region sits at `(ax, ay)` inside the tile and
+everything else is zero, as in the host path this replaces.
+"""
+function planar_input_kernel!(I, src, g1, g2, ::Val{MODE}, ::Val{CI}, ::Val{TW}, ::Val{TH},
+                       ax, ay, x0, y0, rw, rh, ss::ImageStrides, s1::ImageStrides, s2::ImageStrides,
+                       scale, tile_strides::ImageStrides) where {MODE, CI, TW, TH}
+    g = Int32(KI.get_global_id().x - 1)
+    g < Int32(TW * TH) || return nothing
+    y = g ÷ Int32(TW); x = g - y * Int32(TW)
+    ix = x - ax; iy = y - ay
+    inside = Int32(0) <= ix < rw && Int32(0) <= iy < rh
+    px = ifelse(inside, x0 + ix, Int32(0)); py = ifelse(inside, y0 + iy, Int32(0))
+    o = Int32(1) + x * tile_strides.sx + y * tile_strides.sy
+    exposure = exposure_value(scale)
+    for c in Int32(0):Int32(CI - 1)
+        v = 0.0f0
+        if inside && c < Int32(MODE === :hdr ? 9 : 3)
+            v = if MODE === :albedo
+                srgb_forward(ksanitize(pixel(src, ss, c, px, py), 0.0f0, 1.0f0))
+            elseif MODE === :normal
+                ksanitize(pixel(src, ss, c, px, py), -1.0f0, 1.0f0) * 0.5f0 + 0.5f0
+            elseif c < Int32(3)
+                pu_forward(ksanitize(pixel(src, ss, c, px, py) * exposure, 0.0f0, floatmax(Float32))) / PU_MAX
+            elseif c < Int32(6)
+                ksanitize(pixel(g1, s1, c - Int32(3), px, py), 0.0f0, 1.0f0)
+            else
+                ksanitize(pixel(g2, s2, c - Int32(6), px, py), -1.0f0, 1.0f0) * 0.5f0 + 0.5f0
+            end
+        end
+        @inbounds I[o + c * tile_strides.sc] = v
+    end
+    return nothing
+end
+
+"""Write a tile's interior from the graph's planar Float32 output."""
+function planar_output_kernel!(dst, Y, ::Val{MODE}, ax, ay, x0, y0,
+                        left, top, nx, ny, sd::ImageStrides, scale,
+                        tile_strides::ImageStrides) where {MODE}
+    g = Int32(KI.get_global_id().x - 1)
+    g < nx * ny || return nothing
+    j = g ÷ nx; i = g - j * nx
+    ix = left + i; iy = top + j
+    t = Int32(1) + (ax + ix) * tile_strides.sx + (ay + iy) * tile_strides.sy
+    d = Int32(1) + (x0 + ix) * sd.sx + (y0 + iy) * sd.sy
+    invscale = 1.0f0 / exposure_value(scale)
+    for c in Int32(0):Int32(2)
+        v = max(Float32(@inbounds Y[t + c * tile_strides.sc]), 0.0f0)
+        r = if MODE === :albedo
+            clamp(srgb_inverse(v), 0.0f0, 1.0f0)
+        elseif MODE === :normal
+            clamp(v * 2.0f0 - 1.0f0, -1.0f0, 1.0f0)
+        else
+            pu_inverse(v * PU_MAX) * invscale
+        end
+        @inbounds dst[d + c * sd.sc] = r
+    end
+    return nothing
+end
+
 # ── the network (core/unet_filter.cpp, large variant) ──────────────────────────
 
 struct ConvLayer
