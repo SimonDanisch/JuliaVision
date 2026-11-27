@@ -174,10 +174,13 @@ function topologytests(dev::Mantle.Device)
     end
 
     @testset "volume moments of boxes, from the surface and from tetrahedra" begin
-        for (lo, s) in (((0.0, 0.0, 0.0), 1.0), ((1.0, -2.0, 0.5), 2.0))
+        for (lo, s) in (((0.0, 0.0, 0.0), 1.0), ((1.0, -2.0, 0.5), 2.0),
+                        ((1000.0, -1000.0, 1000.0), 1.0))
             V, F = cubemesh(lo, s)
             m0, m1, m2 = boxmoments(collect(lo), collect(lo) .+ s)
-            for Vd in (upload(dev, V), Mantle.Buffer(dev, Float64.(V)))
+            # Float64 vertices only where the device has Float64
+            inputs = Mantle.supports_float64(dev) ? (upload(dev, V), Mantle.Buffer(dev, Float64.(V))) : (upload(dev, V),)
+            for Vd in inputs
                 ms = volumemoments(dev, Vd, upload(dev, F))
                 mt = tetvolumemoments(dev, Vd, upload(dev, kuhntets()))
                 for m in (ms, mt)

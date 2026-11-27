@@ -1,8 +1,10 @@
 """
 The volume moments of a solid, `∫ 1`, `∫ x` and `∫ x xᵀ` over it, from its closed surface (by
 the divergence theorem, face by face) or its tetrahedra: mass, centre of mass and inertia for
-a unit density. In Float64 whatever the vertices' precision, per element on the device and
-summed there.
+a unit density. Per element on the device and summed there, in Float64 whatever the
+vertices' precision where the device has it ([`Mantle.supports_float64`](@ref)). On a device
+with Float32 only, integrate relative to a mesh vertex, then translate the sums in Float64
+on the host to avoid cancellation when the mesh is far from the origin.
 """
 
 """
@@ -17,13 +19,30 @@ struct VolumeMoments
 end
 
 """The moments from the ten sums `∫1, ∫x, ∫y, ∫z, ∫xx, ∫yy, ∫zz, ∫xy, ∫xz, ∫yz`."""
-function VolumeMoments(s::AbstractVector{Float64})
+function VolumeMoments(s::AbstractVector{<:AbstractFloat})
     xy, xz, yz = s[8], s[9], s[10]
-    return VolumeMoments(s[1], Vec{3,Float64}(s[2], s[3], s[4]),
+    return VolumeMoments(Float64(s[1]), Vec{3,Float64}(s[2], s[3], s[4]),
                          Mat{3,3,Float64,9}(s[5], xy, xz, xy, s[6], yz, xz, yz, s[7]))
 end
 
-@inline point64(V, v) = @inbounds Vec{3,Float64}(V[1, v], V[2, v], V[3, v])
+"""The precision the moments are summed in on `dev`."""
+momenttype(dev::Mantle.Device) = Mantle.supports_float64(dev) ? Float64 : Float32
+
+@inline point(::Type{A}, V, v) where {A} = @inbounds Vec{3,A}(V[1, v], V[2, v], V[3, v])
+
+momentorigin(::Type{Float64}, V) = nothing
+momentorigin(::Type{Float32}, V) = Vec{3,Float32}(Array(view(Mantle.storage(V), 1:3)))
+
+@inline momentpoint(A, V, v, ::Nothing) = point(A, V, v)
+@inline momentpoint(A, V, v, origin) = point(A, V, v) - origin
+
+worldmoments(m::VolumeMoments, ::Nothing) = m
+function worldmoments(m::VolumeMoments, origin)
+    x = Vec{3,Float64}(origin)
+    first = m.first + m.volume * x
+    second = m.second + m.first * transpose(x) + x * transpose(first)
+    return VolumeMoments(m.volume, first, second)
+end
 
 """
     volumemoments(dev, V, F; orient = nothing) -> VolumeMoments
@@ -38,25 +57,30 @@ integrals of each face.
 function volumemoments(dev::Mantle.Device, V::Mantle.Buffer, F::Mantle.Buffer;
                        orient::Union{Nothing,Mantle.Buffer{Int32,1}} = nothing)
     nf = size(F, 2)
-    terms = fill!(Mantle.Buffer(dev, Float64, (10, max(nf, 1))), 0.0)
+    A = momenttype(dev)
+    origin = nf == 0 ? nothing : momentorigin(A, V)
+    terms = fill!(Mantle.Buffer(dev, A, (10, max(nf, 1))), zero(A))
     g = Mantle.Graph(dev)
     o = orient === nothing ? fill!(Mantle.Buffer(dev, Int32, 1), 1) : orient
-    Mantle.dispatch!(g, surfacemoments!, (terms, V, F, o, orient !== nothing, nf), nf; name = "moments/faces")
+    Mantle.dispatch!(g, surfacemoments!, (terms, V, F, o, orient !== nothing, origin, nf), nf; name = "moments/faces")
     runonce!(g)
     s = vec(Array(sum(Mantle.storage(terms); dims = 2)))
     Mantle.free!(terms)
     orient === nothing && Mantle.free!(o)
-    return VolumeMoments(s)
+    return worldmoments(VolumeMoments(s), origin)
 end
 
-function surfacemoments!(terms, V, F, orient, oriented, nf)
+function surfacemoments!(terms, V, F, orient, oriented, origin, nf)
     f = Int32(KI.get_global_id().x)
     f <= nf || return nothing
     @inbounds begin
-        p0, p1, p2 = point64(V, F[1, f]), point64(V, F[2, f]), point64(V, F[3, f])
+        A = eltype(terms)
+        p0 = momentpoint(A, V, F[1, f], origin)
+        p1 = momentpoint(A, V, F[2, f], origin)
+        p2 = momentpoint(A, V, F[3, f], origin)
         N = cross(p1 - p0, p2 - p0)
         (oriented && orient[f] < 0) && (N = -N)
-        terms[Int32(1), f] = dot(p0, N) / 6.0
+        terms[Int32(1), f] = dot(p0, N) / 6
         for a in Int32(1):Int32(3)
             x0, x1, x2 = p0[a], p1[a], p2[a]
             terms[Int32(1) + a, f] = N[a] / 2 * (x0 * x0 + x0 * x1 + x0 * x2 + x1 * x1 + x1 * x2 + x2 * x2) / 12
@@ -92,20 +116,26 @@ The moments of the solid the tetrahedra `T` `(4, nt)` fill, libuipc's
 """
 function tetvolumemoments(dev::Mantle.Device, V::Mantle.Buffer, T::Mantle.Buffer)
     nt = size(T, 2)
-    terms = fill!(Mantle.Buffer(dev, Float64, (10, max(nt, 1))), 0.0)
+    A = momenttype(dev)
+    origin = nt == 0 ? nothing : momentorigin(A, V)
+    terms = fill!(Mantle.Buffer(dev, A, (10, max(nt, 1))), zero(A))
     g = Mantle.Graph(dev)
-    Mantle.dispatch!(g, tetmoments!, (terms, V, T, nt), nt; name = "moments/tetrahedra")
+    Mantle.dispatch!(g, tetmoments!, (terms, V, T, origin, nt), nt; name = "moments/tetrahedra")
     runonce!(g)
     s = vec(Array(sum(Mantle.storage(terms); dims = 2)))
     Mantle.free!(terms)
-    return VolumeMoments(s)
+    return worldmoments(VolumeMoments(s), origin)
 end
 
-function tetmoments!(terms, V, T, nt)
+function tetmoments!(terms, V, T, origin, nt)
     t = Int32(KI.get_global_id().x)
     t <= nt || return nothing
     @inbounds begin
-        p0, p1, p2, p3 = point64(V, T[1, t]), point64(V, T[2, t]), point64(V, T[3, t]), point64(V, T[4, t])
+        A = eltype(terms)
+        p0 = momentpoint(A, V, T[1, t], origin)
+        p1 = momentpoint(A, V, T[2, t], origin)
+        p2 = momentpoint(A, V, T[3, t], origin)
+        p3 = momentpoint(A, V, T[4, t], origin)
         D = dot(p1 - p0, cross(p2 - p0, p3 - p0))
         terms[Int32(1), t] = D / 6
         for a in Int32(1):Int32(3)
