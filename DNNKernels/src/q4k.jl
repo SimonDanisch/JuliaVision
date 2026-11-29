@@ -368,8 +368,8 @@ end
 
 # ── the product ──────────────────────────────────────────────────────────────
 #
-# A group of 32 lanes per `R` rows, its lanes along the reduction: eight lanes a
-# block, so a group reads four consecutive blocks of a row (576 contiguous bytes)
+# A group of up to 32 lanes per `R` rows, its lanes along the reduction. With
+# 32 lanes a group reads four consecutive blocks of a row (576 contiguous bytes)
 # per step. Lane `p` of a block's eight takes nibble vector `p`: half `h`
 # of group `j`, sixteen weights of sub-block `2j` and the sixteen of `2j + 1`.
 # Its activations are two vectors per column, read once per step and used for
@@ -388,14 +388,13 @@ end
 
 const Q4K_WG = 256
 
-# The sum over a group of 32 lanes, in lane 0: a `shfl_down` tree, right in a
-# 32- or a 64-wide subgroup alike, since no step reads past its own group.
-@inline function q4k_sum32(v::Float32)
-    v += KI.shfl_down(v, 16)
-    v += KI.shfl_down(v, 8)
-    v += KI.shfl_down(v, 4)
-    v += KI.shfl_down(v, 2)
-    v += KI.shfl_down(v, 1)
+# Only the first lane uses the sum. Each logical group fits in one subgroup.
+@inline function kqgemv_sum(v::Float32, ::Val{LANES}) where {LANES}
+    LANES >= 32 && (v += KI.shfl_down(v, 16))
+    LANES >= 16 && (v += KI.shfl_down(v, 8))
+    LANES >= 8 && (v += KI.shfl_down(v, 4))
+    LANES >= 4 && (v += KI.shfl_down(v, 2))
+    LANES >= 2 && (v += KI.shfl_down(v, 1))
     return v
 end
 
@@ -421,48 +420,50 @@ const Q4K_GEMV_FALLBACK = 128
 const Q4K_GEMV_KERNELS = Dict{Tuple{Int,Int},Any}()
 for N in 1:8, R in (1, 2, 4)
     name = Symbol("q4k_gemv_", N, "_", R, "!")
-    @eval function $name(out, Q, xq, xds, bias, epi, rows::Int32, nb::Int32, ::Val{HASBIAS}) where {HASBIAS}
-        # Groups of 32 lanes from the local id rather than the hardware's
-        # subgroups, which may be 64 wide; the sum at the end stays within them.
+    @eval function $name(out, Q, xq, xds, bias, epi, rows::Int32, nb::Int32,
+                         ::Val{HASBIAS}, width::Val{LANES}) where {HASBIAS,LANES}
         lid = Int32(KI.get_local_id().x) - Int32(1)
-        lane = lid % Int32(32)
-        wave = (Int32(KI.get_group_id().x) - Int32(1)) * Int32(Q4K_WG ÷ 32) + lid ÷ Int32(32)
+        lane = lid % Int32(LANES)
+        wave = (Int32(KI.get_group_id().x) - Int32(1)) * Int32(Q4K_WG ÷ LANES) + lid ÷ Int32(LANES)
         r0 = wave * Int32($R)
-        p = lane % Int32(8)
-        j, h = p ÷ Int32(2), p % Int32(2)
         cols = nb * Int32(16)           # activation vectors, and (d, d * sum) floats, a column
-        keepmin = h == Int32(0) ? 1f0 : 0f0
         Base.Cartesian.@nexprs $N c -> Base.Cartesian.@nexprs $R r -> (acc_c_r = 0f0)
-        b = lane ÷ Int32(8)
-        while b < nb
-            Base.Cartesian.@nexprs $R r -> begin
-                vb_r = (min(r0 + Int32(r - 1), rows - Int32(1)) * nb + b) * Int32(Q4K_VECS)
-                hd_r = @inbounds Q[vb_r + Int32(1)]
-                qv_r = @inbounds Q[vb_r + Int32(2) + Int32(2) * j + h]
-                d_r = q4k_half(hd_r[1].value, 0)
-                dmin_r = q4k_half(hd_r[1].value, 1)
-                sl_r, ml_r = q4k_scalemin(hd_r, Int32(2) * j)
-                sh_r, mh_r = q4k_scalemin(hd_r, Int32(2) * j + Int32(1))
-            end
-            xv = b * Int32(16) + Int32(4) * j + h       # 0-based, the low half's vector
-            xs = (b * Int32(8) + Int32(2) * j) * Int32(2)
-            Base.Cartesian.@nexprs $N c -> begin
-                xlo = @inbounds xq[xv + Int32(1) + Int32(c - 1) * cols]
-                xhi = @inbounds xq[xv + Int32(3) + Int32(c - 1) * cols]
-                o = xs + Int32(c - 1) * cols
-                dlo, slo = @inbounds xds[o + Int32(1)], xds[o + Int32(2)]
-                dhi, shi = @inbounds xds[o + Int32(3)], xds[o + Int32(4)]
+        # Below eight lanes, each lane handles more than one fragment of a block.
+        for fragment in Int32(0):Int32(cld(8, LANES) - 1)
+            p = lane % Int32(8) + fragment * Int32(LANES)
+            j, h = p ÷ Int32(2), p % Int32(2)
+            keepmin = h == Int32(0) ? 1f0 : 0f0
+            b = lane ÷ Int32(8)
+            while b < nb
                 Base.Cartesian.@nexprs $R r -> begin
-                    il = q4k_dot(qv_r, xlo, q4k_lo)
-                    ih = q4k_dot(qv_r, xhi, q4k_hi)
-                    acc_c_r += d_r * (Float32(sl_r) * dlo * Float32(il) + Float32(sh_r) * dhi * Float32(ih)) -
-                               keepmin * dmin_r * (Float32(ml_r) * slo + Float32(mh_r) * shi)
+                    vb_r = (min(r0 + Int32(r - 1), rows - Int32(1)) * nb + b) * Int32(Q4K_VECS)
+                    hd_r = @inbounds Q[vb_r + Int32(1)]
+                    qv_r = @inbounds Q[vb_r + Int32(2) + Int32(2) * j + h]
+                    d_r = q4k_half(hd_r[1].value, 0)
+                    dmin_r = q4k_half(hd_r[1].value, 1)
+                    sl_r, ml_r = q4k_scalemin(hd_r, Int32(2) * j)
+                    sh_r, mh_r = q4k_scalemin(hd_r, Int32(2) * j + Int32(1))
                 end
+                xv = b * Int32(16) + Int32(4) * j + h       # 0-based, the low half's vector
+                xs = (b * Int32(8) + Int32(2) * j) * Int32(2)
+                Base.Cartesian.@nexprs $N c -> begin
+                    xlo = @inbounds xq[xv + Int32(1) + Int32(c - 1) * cols]
+                    xhi = @inbounds xq[xv + Int32(3) + Int32(c - 1) * cols]
+                    o = xs + Int32(c - 1) * cols
+                    dlo, slo = @inbounds xds[o + Int32(1)], xds[o + Int32(2)]
+                    dhi, shi = @inbounds xds[o + Int32(3)], xds[o + Int32(4)]
+                    Base.Cartesian.@nexprs $R r -> begin
+                        il = q4k_dot(qv_r, xlo, q4k_lo)
+                        ih = q4k_dot(qv_r, xhi, q4k_hi)
+                        acc_c_r += d_r * (Float32(sl_r) * dlo * Float32(il) + Float32(sh_r) * dhi * Float32(ih)) -
+                                   keepmin * dmin_r * (Float32(ml_r) * slo + Float32(mh_r) * shi)
+                    end
+                end
+                b += Int32(cld(LANES, 8))
             end
-            b += Int32(4)
         end
         Base.Cartesian.@nexprs $N c -> Base.Cartesian.@nexprs $R r -> begin
-            v_c_r = q4k_sum32(acc_c_r)
+            v_c_r = kqgemv_sum(acc_c_r, width)
             row_c_r = r0 + Int32(r - 1)
             if lane == Int32(0) && row_c_r < rows
                 HASBIAS && (v_c_r += Float32(@inbounds bias[row_c_r + Int32(1)]))
@@ -474,12 +475,23 @@ for N in 1:8, R in (1, 2, 4)
     Q4K_GEMV_KERNELS[(N, R)] = getfield(@__MODULE__, name)
 end
 
+function kqgemv_launch(dev, out, A::KQuantMatrix, xq, xds, bias, epi, R)
+    m, k = size(A)
+    n = size(out, 2)
+    sg = Mantle.caps(dev).subgroup
+    lanes = sg > 0 ? gcd(sg, 32) : 1
+    (kern = kqgemv_kernels(A)[(n, R)],
+     args = (out, kqarrays(A)..., xq, xds, bias === nothing ? out : bias, epi,
+             Int32(m), Int32(k ÷ QK_K), Val(bias !== nothing), Val(lanes)),
+     ndrange = cld(cld(m, R), Q4K_WG ÷ lanes) * Q4K_WG, group = Q4K_WG)
+end
+
 """
     kqgemv!(backend, out, A::KQuantMatrix, B; bias, epilogue, R) -> out
 
 `out = epilogue.(A * B .+ bias)` for a `B` of one to eight columns: the
 activations quantized to int8, then one pass over the weight for all columns. `R`
-is the rows a group of 32 lanes takes; two from four columns on, where reusing the
+is the rows a group takes; two from four columns on, where reusing the
 activations across rows was measured faster on the 8060S.
 """
 function kqgemv!(backend, out, A::KQuantMatrix, B; bias = nothing, epilogue = identity,
@@ -494,10 +506,8 @@ function kqgemv!(backend, out, A::KQuantMatrix, B; bias = nothing, epilogue = id
     xds = Mantle.Buffer(dev, Float32, (k ÷ 16, n))
     Mantle.dispatch!(g, q8act_kernel!, (xq, xds, B, Int32(k), Int32(n * (k ÷ 32))), n * (k ÷ 32);
                      group = 256, name = "q8act")
-    Mantle.dispatch!(g, kqgemv_kernels(A)[(n, R)],
-                     (out, kqarrays(A)..., xq, xds, bias === nothing ? out : bias, epilogue,
-                      Int32(m), Int32(k ÷ QK_K), Val(bias !== nothing)),
-                     cld(cld(m, R), Q4K_WG ÷ 32) * Q4K_WG; group = Q4K_WG, name = "q4kgemv")
+    l = kqgemv_launch(dev, out, A, xq, xds, bias, epilogue, R)
+    Mantle.dispatch!(g, l.kern, l.args, l.ndrange; group = l.group, name = "q4kgemv")
     runonce!(g)
     return out
 end

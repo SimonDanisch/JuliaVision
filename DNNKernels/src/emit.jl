@@ -5075,12 +5075,10 @@ function gemm!(emitctx::EmitCtx, op::Op, out, A, B; bias = nothing, epi = identi
             for c0 in 0:8:(N - 1)
                 n = min(8, N - c0)
                 part(x, rows) = n == N ? x : M.viewof(x, (rows, n); offset = c0 * rows)
-                R = q4krows(n)
-                M.dispatch!(emitctx.g, kqgemv_kernels(A)[(n, R)],
-                            (part(out, Mm), kqarrays(A)..., part(xq, K ÷ 16), part(xds, K ÷ 16),
-                             inbias ? bias : out, inbias || bias === nothing ? epi : identity,
-                             Int32(Mm), Int32(K ÷ QK_K), Val(inbias)),
-                            cld(cld(Mm, R), Q4K_WG ÷ 32) * Q4K_WG; group = Q4K_WG,
+                l = kqgemv_launch(emitctx.dev, part(out, Mm), A, part(xq, K ÷ 16), part(xds, K ÷ 16),
+                                  inbias ? bias : nothing, inbias || bias === nothing ? epi : identity,
+                                  q4krows(n))
+                M.dispatch!(emitctx.g, l.kern, l.args, l.ndrange; group = l.group,
                             name = n == N ? op.id : "$(op.id).$(c0 ÷ 8 + 1)")
             end
             if bias !== nothing && !inbias
