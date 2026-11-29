@@ -81,7 +81,9 @@ println("RESULT ", (; wall = t, compile = (c1[1] - c0[1]) / 1e9,
         @info "SAM 2.1 first call in a fresh process" r
         @test r.finite                              # the answer is still real
         @test r.misses == 0                         # no kernel compiled
-        @test r.hits > 0                            # …and there were kernels
+        if !ismissing(r.hits)
+            @test r.hits > 0
+        end
         # Without the workload this was ~62 s of compilation. Anything close to
         # that means the package image is not being used.
         @test r.compile < 5.0

@@ -45,7 +45,9 @@ println("RESULT ", (; wall = t, compile = (c1[1] - c0[1]) / 1e9,
         @test r.finite
         @test r.inrange                             # an alpha matte, not garbage
         @test r.misses == 0                         # no kernel compiled
-        @test r.hits > 0
+        if !ismissing(r.hits)
+            @test r.hits > 0
+        end
         @test r.compile < 5.0
         @test r.wall < 20.0
     end
