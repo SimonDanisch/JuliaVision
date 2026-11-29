@@ -24,15 +24,13 @@ KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 julia = "1.12"
 Vulkan = "0.7"
 VulkanCore = "2"
-# Lava is not in the General registry, so a fresh clone cannot resolve without
-# being told where it lives. `[sources]` (Julia 1.11+) is how: `Pkg.instantiate`
-# fetches it from the URL below instead of failing with "package not found".
 [sources]
 Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
 Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/webgpu"}
 
 [extras]
+Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Test"]
+test = ["Adapt", "Test"]

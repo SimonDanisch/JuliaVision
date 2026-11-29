@@ -27,10 +27,11 @@ function directededges(F)
     return d
 end
 
-"""Whether `x` stayed on `dev`: an array of `T` of that device's backend, whichever
-backend it is (a `LavaArray` on Vulkan, an `MtlArray` on Metal)."""
+"""Whether `x` stayed on `dev`: an array of `T` whose backend is that device, whichever
+backend it is (a `LavaArray` on Vulkan, an `MtlArray` on Metal, whose backend is Metal.jl's
+and `==` the Mantle device it lives on)."""
 ondevice(x, ::Type{T}, dev) where {T} =
-    eltype(x) === T && Mantle.KA.get_backend(x) isa typeof(dev)
+    eltype(x) === T && Mantle.KA.get_backend(x) == dev
 
 """Closed and consistently wound: every directed edge as often as its reverse."""
 balanced(F) = (d = directededges(F); all(k -> d[k] == get(d, (k[2], k[1]), 0), keys(d)))

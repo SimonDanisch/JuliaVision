@@ -25,8 +25,8 @@ VulkanCore = "2"
 # Pkg reads `[sources]` only for direct dependencies: KernelInterface, Vulkan and
 # VulkanCore are listed in `[deps]` so that a standalone test resolves them here.
 [sources]
-DNNKernels = {url = "https://github.com/SimonDanisch/JuliaVision.git", rev = "sd/mantle-dev", subdir = "DNNKernels"}
-GPUFiltering = {url = "https://github.com/SimonDanisch/JuliaVision.git", rev = "sd/mantle-dev", subdir = "GPUFiltering"}
+DNNKernels = {path = "../DNNKernels"}
+GPUFiltering = {path = "../GPUFiltering"}
 Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
 Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/webgpu"}
 

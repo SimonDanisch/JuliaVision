@@ -11,10 +11,6 @@
 # loads and precompiles with no assets installed, so having them in the
 # environment costs nothing and means the port is the only thing left to do.
 [deps]
-# Named here as well as in `[sources]`: Pkg refuses a source for a package the
-# project does not depend on ("Sources for `Lava` not listed in `deps` or
-# `extras`"), so without this the documented `Pkg.activate(".")` workflow at the
-# top of this file does not resolve at all.
 Lava = "3a680b1f-cb25-4bee-9cf7-bc880b76dc8c"
 KernelInterface = "4ee993da-d684-4d17-a7dd-4e58e78d92bf"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
@@ -22,6 +18,7 @@ GPUArrays = "0c68f7d7-f131-5f86-a1c3-88cf8149b2d7"
 Raycore = "afc56b53-c9a9-482a-a956-d1d800e05559"
 JSON3 = "0f8b85d8-7281-11e9-16c2-39a750bddbf1"
 Mantle = "8f4c1f2e-6a3d-4b71-9c05-2e7d8a1b6f34"
+Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
 Vulkan = "9f14b124-c50e-4008-a7d4-969b3a6cd68a"
 VulkanCore = "16167f82-ea26-5cba-b1de-ed6fd5e30a11"
 BasicVSRRunner = "80334b24-06e6-4f50-a0e2-378c5490f15d"
@@ -46,12 +43,8 @@ RIFERunner = "091c3b0f-d4d3-44b9-a2bb-d2bc125c3573"
 SAM2Runner = "3f5b1e8a-9d42-4c7e-b16a-2c9d0e4f7a51"
 WhisperRunner = "6f1a5d52-5102-48dc-988e-ecb6f8c89f5e"
 
-# Lava is not in the General registry, so a fresh clone cannot resolve without
-# being told where it lives. `[sources]` (Julia 1.11+) is how: `Pkg.instantiate`
-# fetches it from the URL below instead of failing with "package not found".
-# The packages here are dev'd by path, which `[sources]` also expresses.
-
 [compat]
+Raycore = "0.3"
 Vulkan = "0.7"
 VulkanCore = "2"
 
@@ -78,5 +71,5 @@ RIFERunner = {path = "RIFERunner"}
 SAM2Runner = {path = "SAM2Runner"}
 WhisperRunner = {path = "WhisperRunner"}
 Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
-Raycore = {url = "https://github.com/JuliaGeometry/Raycore.jl", rev = "51fc53c325f0015adea2166a947ca3f69851a65d"}
 Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/webgpu"}
+Metal = {url = "https://github.com/JuliaGPU/Metal.jl", rev = "main"}
