@@ -34,13 +34,24 @@ Start and reuses them through Cache Storage.
 
 ## Publish
 
-Bundle the generated directory as a release asset. Git tracks the exporter and
-page source, and Pages serves the generated assets.
+The **WebGPU demo** workflow builds the Bonito page and deploys it through
+GitHub Actions on pushes to `sd/webgpu-pages` and `main` that change the demo.
+The workflow verifies and unpacks the GPU capture listed in `capture.sha256`.
+Git tracks the exporter and page source. The model data, WGSL, and command
+recordings are release assets.
+
+Page changes are published by CI. To update the GPU captures, run the build
+above on an adapter with the required features, then use a new archive name.
+GitHub's hosted software adapter lacks the Float16 support used by Depth
+Anything.
 
 ```sh
-tar -C /tmp/juliavision-pages -czf /tmp/juliavision-webgpu-pages.tar.gz .
-gh release upload TAG /tmp/juliavision-webgpu-pages.tar.gz --repo SimonDanisch/JuliaVision
+capture=juliavision-webgpu-capture-v2.tar.gz
+tar -C /tmp/juliavision-pages --exclude='./index.html' --exclude='./bonito' \
+  -czf "/tmp/$capture" .
+gh release upload assets-v1 "/tmp/$capture" --repo SimonDanisch/JuliaVision
+(cd /tmp && sha256sum "$capture") > DemoApp/web/capture.sha256
 ```
 
-Set the repository's Pages source to GitHub Actions. Run the **WebGPU demo**
-workflow with that release tag after the workflow reaches the default branch.
+Push the updated checksum with the corresponding source changes to publish the
+new captures.

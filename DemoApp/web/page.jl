@@ -1,0 +1,64 @@
+module WebDemoPage
+
+using Bonito
+const D = Bonito.DOM
+
+const DEMO_CATALOG = (
+    (; id="hikari", title="Hikari", detail="Progressive path tracing", image_input=false),
+    (; id="neurallut", title="Neural LUT", detail="Image-adaptive color grading", image_input=true),
+    (; id="depth", title="Depth Anything V2", detail="Depth from a single image", image_input=true),
+    (; id="oidn", title="Open Image Denoise", detail="Recover detail from a noisy image", image_input=false),
+    (; id="uvdoc", title="UVDoc", detail="Flatten a curved document", image_input=true),
+)
+
+function card(demo)
+    upload = demo.image_input ? D.label("Your image", D.input(; type="file", accept="image/*"), class="upload") : nothing
+    return D.article(
+        D.header(D.h2(demo.title), D.p(demo.detail)),
+        D.div(D.img(; src=demo.poster, alt="$(demo.title) preview"),
+              D.canvas(; hidden=true, Symbol("aria-label") => "$(demo.title) output"); class="image"),
+        D.div(D.button("Start"; type="button", Symbol("data-start") => ""),
+              D.button("Stop"; type="button", Symbol("data-stop") => "", disabled=true), upload; class="controls"),
+        D.p("Ready"; role="status", class="status");
+        class="demo", Symbol("data-manifest") => demo.manifest)
+end
+
+function page(demos)
+    return Bonito.App(; title="JuliaVision · WebGPU demos") do session
+        script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
+        style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
+        return D.main(
+            D.link(; rel="stylesheet", href=style),
+            D.nav(D.a("JuliaVision on GitHub"; href="https://github.com/SimonDanisch/JuliaVision")),
+            D.header(D.h1("JuliaVision on WebGPU"),
+                     D.p("Run Julia’s image models and path tracer on your device.")),
+            D.section(map(card, demos)...; class="demos", Symbol("aria-label") => "WebGPU demos"),
+            D.script(""; type="module", src=script))
+    end
+end
+
+function export_page(output; selected=map(d -> d.id, DEMO_CATALOG))
+    root = abspath(output)
+    isempty(selected) && throw(ArgumentError("Select at least one demo"))
+    all(id -> any(d -> d.id == id, DEMO_CATALOG), selected) ||
+        throw(ArgumentError("Unknown demo name"))
+    isfile(joinpath(root, "mantle-executor.js")) || error("Missing Mantle WebGPU executor")
+    isdir(joinpath(root, "store")) || error("Missing WebGPU capture store")
+    demos = map(filter(d -> d.id in selected, DEMO_CATALOG)) do demo
+        poster, manifest = demo.id * ".png", demo.id * ".json"
+        for file in (poster, manifest)
+            isfile(joinpath(root, file)) || error("Missing WebGPU capture file: $file")
+        end
+        return (; demo..., poster, manifest)
+    end
+    Bonito.export_static(joinpath(root, "index.html"), page(demos);
+        asset_server=Bonito.AssetFolder(root, root))
+    return root
+end
+
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    length(ARGS) == 1 || error("Usage: julia --project=. DemoApp/web/page.jl CAPTURE_DIRECTORY")
+    WebDemoPage.export_page(only(ARGS))
+end

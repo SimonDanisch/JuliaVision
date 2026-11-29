@@ -11,6 +11,7 @@
 # loads and precompiles with no assets installed, so having them in the
 # environment costs nothing and means the port is the only thing left to do.
 [deps]
+Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
 Lava = "3a680b1f-cb25-4bee-9cf7-bc880b76dc8c"
 KernelInterface = "4ee993da-d684-4d17-a7dd-4e58e78d92bf"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
@@ -44,6 +45,7 @@ SAM2Runner = "3f5b1e8a-9d42-4c7e-b16a-2c9d0e4f7a51"
 WhisperRunner = "6f1a5d52-5102-48dc-988e-ecb6f8c89f5e"
 
 [compat]
+Bonito = "5.3"
 Raycore = "0.3"
 Vulkan = "0.7"
 VulkanCore = "2"

@@ -110,10 +110,7 @@ function flatten_document(c, device)
     end
 end
 
-const DEMOS = (
-    (; id="hikari", title="Hikari", detail="Progressive path tracing", run=hikari, image_input=false, memory=96<<20),
-    (; id="neurallut", title="Neural LUT", detail="Image-adaptive color grading", run=neurallut, image_input=true, memory=96<<20),
-    (; id="depth", title="Depth Anything V2", detail="Depth from a single image", run=depthanything, image_input=true, memory=256<<20),
-    (; id="oidn", title="Open Image Denoise", detail="Recover detail from a noisy image", run=denoise, image_input=false, memory=128<<20),
-    (; id="uvdoc", title="UVDoc", detail="Flatten a curved document", run=flatten_document, image_input=true, memory=256<<20),
-)
+const DEMOS = map(DEMO_CATALOG, (hikari, neurallut, depthanything, denoise, flatten_document),
+    (96<<20, 96<<20, 256<<20, 128<<20, 256<<20)) do demo, run, memory
+    (; demo..., run, memory)
+end
