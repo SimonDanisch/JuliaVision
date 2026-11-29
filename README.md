@@ -9,6 +9,9 @@ per model whose job is to have no cold start.
 Every picture below was made by these packages on one Radeon 8060S, and the inputs
 too: Qwen-Image drew them, and the other models took it from there.
 
+The [Bonito WebGPU demos](DemoApp/web/README.md) run Hikari, Neural LUT, Depth
+Anything V2, Open Image Denoise, and UVDoc directly in a browser.
+
 <table>
 <tr>
 <td><img src="media/qwenimage/fox.jpg" width="240"></td>

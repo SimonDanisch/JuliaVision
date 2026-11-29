@@ -1,0 +1,29 @@
+:root {
+    color-scheme: dark;
+    font: 16px/1.5 system-ui, sans-serif;
+    background: #101212;
+    color: #f1f1eb;
+}
+body { margin: 0; }
+main { max-width: 72rem; margin: auto; padding: 1.4rem clamp(1rem, 5vw, 4rem) 4rem; }
+nav { border-bottom: 1px solid #333734; padding-bottom: 1rem; }
+nav a { color: #eee; font-weight: 650; text-decoration: none; }
+main > header { margin: clamp(2rem, 7vw, 6rem) 0 2.2rem; }
+h1 { margin: 0; font-size: clamp(2.5rem, 6vw, 5.2rem); line-height: 1.02; letter-spacing: -.067em; }
+h2 { margin: 0; letter-spacing: -.035em; }
+p { color: #b6beb3; margin: .4rem 0 0; }
+.demos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; align-items: start; }
+@media (max-width: 48rem) { .demos { grid-template-columns: minmax(0, 1fr); } }
+.demo { background: #191c1b; border: 1px solid #333734; border-radius: 1rem; padding: 1.15rem; }
+.image { margin: 1rem 0; border-radius: .5rem; background: #0c0e0e; aspect-ratio: 4 / 3; overflow: hidden; display: grid; place-items: center; }
+.image img, .image canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+[hidden] { display: none !important; }
+.controls { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
+.controls button, .upload { font: inherit; font-size: .92rem; border-radius: .4rem; padding: .5rem .9rem; cursor: pointer; }
+button[data-start] { color: #101912; background: #ace6b1; border: 1px solid #ace6b1; font-weight: 670; }
+button[data-stop], .upload { color: #e4e8e0; border: 1px solid #4b554e; background: transparent; }
+button:disabled { opacity: .5; cursor: default; }
+.upload { position: relative; overflow: hidden; }
+.upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.upload:focus-within, :focus-visible { outline: 2px solid #ace6b1; outline-offset: 3px; }
+.status { min-height: 1.5em; margin-top: .7rem; overflow-wrap: anywhere; white-space: pre-line; }

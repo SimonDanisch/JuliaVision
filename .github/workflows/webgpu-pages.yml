@@ -1,0 +1,47 @@
+name: WebGPU demo
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release tag containing juliavision-webgpu-pages.tar.gz
+        required: true
+        type: string
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download and unpack the static export
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern juliavision-webgpu-pages.tar.gz -- "$RELEASE_TAG"
+          mkdir site
+          tar -xzf juliavision-webgpu-pages.tar.gz -C site
+          test -s site/index.html
+          test -s site/mantle-executor.js
+          test -d site/store
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
