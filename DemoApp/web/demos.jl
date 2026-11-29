@@ -1,16 +1,39 @@
 using ColorTypes: Gray, RGB, red, green, blue
 using GeometryBasics: Point2f, Point3f, Vec3f
 using FileIO: load
+using Adapt: @adapt_structure
 import KernelAbstractions as KA
 using Hikari, Mantle, NeuralLUTRunner, DepthAnythingRunner, OIDNRunner, UVDocRunner
 
 include("hikari_studio.jl")
 
+const STUDIO_EYE = Point3f(0, -12, 5.5)
+const STUDIO_TARGET = Point3f(0, 0, 0.9)
+const STUDIO_FOV = 30f0
+
 function studio_film(device)
     film = Hikari.Film(device, Hikari.Film(Point2f(256, 256)))
-    camera = Hikari.PerspectiveCamera(Point3f(0, -12, 5.5), Point3f(0, 0, 0.9), film;
-                                     up=Vec3f(0, 0, 1), fov=30f0)
+    camera = Hikari.PerspectiveCamera(STUDIO_EYE, STUDIO_TARGET, film;
+                                     up=Vec3f(0, 0, 1), fov=STUDIO_FOV)
     return film, camera
+end
+
+# Give the stock guide pass the same camera storage as the path tracer.
+struct StudioGuideCamera{T}
+    storage::T
+end
+@adapt_structure StudioGuideCamera
+@inline Hikari.generate_ray(camera::StudioGuideCamera, sample::Hikari.CameraSample) =
+    Hikari.generate_ray(@inbounds(camera.storage[1]), sample)
+
+function studio_camera_matrices(camera)
+    projective = camera.core
+    core = projective.core
+    transform = core.camera_to_world
+    start = fieldoffset(typeof(camera), 1) + fieldoffset(typeof(projective), 1) +
+            fieldoffset(typeof(core), 1)
+    return (; world=start + fieldoffset(typeof(transform), 1),
+              view=start + fieldoffset(typeof(transform), 2))
 end
 
 function hikari(c, device)
@@ -20,24 +43,61 @@ function hikari(c, device)
     denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=256)
     filtered = similar(film.framebuffer)
     try
-        Hikari.launch_single_ray_guides!(film, scene, camera; has_infinite_lights=false)
+        sample!() = Hikari.render!(integrator, scene, film, camera; samples=1, finalize_framebuffer=false)
+        sample!()
+        camera_ref = integrator.perrun.camera
+        guide_camera = StudioGuideCamera(Mantle.storage(camera_ref))
+        guides!() = Hikari.launch_single_ray_guides!(film, scene, guide_camera; has_infinite_lights=false)
+        guides!()
         OIDNRunner.prepare_denoise!(denoiser, filtered, film.framebuffer, film.albedo, film.normal;
                                    clean_aux=true)
-        function denoised_frame(samples)
-            for _ in 1:samples
-                Hikari.render!(integrator, scene, film, camera; samples=1, finalize_framebuffer=false)
-            end
+        function pixels!(denoise)
             Hikari.finalize_film!(integrator, film)
-            OIDNRunner.denoise!(denoiser, filtered, film.framebuffer, film.albedo, film.normal; clean_aux=true)
-            copyto!(film.framebuffer, filtered)
-            pixels = Hikari.postprocess!(film; wait=false)
-            return frame!(c, pixels; channels=4, samples=Int(film.iteration_index[]))
+            if denoise
+                OIDNRunner.denoise!(denoiser, filtered, film.framebuffer, film.albedo, film.normal; clean_aux=true)
+                copyto!(film.framebuffer, filtered)
+            end
+            return Hikari.postprocess!(film; wait=false)
         end
-        denoised_frame(4)
-        Mantle.waitidle(device)
-        start = length(c.steps)
-        image = denoised_frame(10)
-        push!(c.steps, (; name="repeat", args=(; start, samples=10)))
+        # Build the plans and initialize readback before recording repeatable passes.
+        for _ in 1:3
+            sample!()
+        end
+        image = frame!(c, pixels!(true); channels=4, samples=4)
+        Hikari.clear!(integrator)  # Compile both accumulator fills up front.
+        Mantle.flush!(device)
+
+        marker = length(c.steps) + 1
+        push!(c.steps, (; name="camera", args=nothing))
+        reset = length(c.steps)
+        Mantle.update!(camera_ref, camera)
+        upload = only(first(c.steps[reset+1].args))
+        @assert upload["op"] == "write"
+        # The executor uploads Julia's isbits storage. Assert the captured write
+        # contains the two matrices at the offsets the browser will update.
+        matrices = studio_camera_matrices(camera)
+        packed = read(joinpath(c.root, upload["data"].file))
+        transform = camera.core.core.camera_to_world
+        for (offset, matrix) in zip(matrices, (transform.m, transform.inv_m))
+            @assert packed[offset+1:offset+64] == reinterpret(UInt8, collect(vec(matrix)))
+        end
+        Hikari.clear!(integrator)
+        Mantle.update!(integrator.perrun.sample_idx, Int32(0))
+        Mantle.flush!(device)
+        sample = length(c.steps)
+        sample!()
+        Mantle.flush!(device)
+        guides = length(c.steps)
+        guides!()
+        Mantle.flush!(device)
+        preview = length(c.steps)
+        frame!(c, pixels!(false); channels=4)
+        denoise = length(c.steps)
+        frame!(c, pixels!(true); channels=4)
+        c.steps[marker] = (; name="camera", args=(; reset, sample, guides, preview, denoise,
+            last=length(c.steps), matrices, eye=Tuple(STUDIO_EYE), target=Tuple(STUDIO_TARGET), fov=STUDIO_FOV))
+        @assert all(step -> step.name in ("submit", "replay", "finish", "readBuffer", "frame"),
+                    @view c.steps[reset+1:end])
         return image
     finally
         close(integrator)

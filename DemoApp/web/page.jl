@@ -15,6 +15,8 @@ const DEMO_CATALOG = (
 
 function card(demo)
     upload = demo.image_input ? D.label("Your image", D.input(; type="file", accept="image/*"), class="upload") : nothing
+    camera = demo.id == "hikari"
+    reset = camera ? D.button("Reset camera"; type="button", disabled=true, Symbol("data-camera-reset") => "") : nothing
     segmentation = demo.id == "sam2"
     compare = demo.id in ("hikari", "sam2") ? nothing :
         D.button("Show input"; type="button", hidden=true, Symbol("data-compare") => "")
@@ -28,7 +30,9 @@ function card(demo)
               D.canvas(; hidden=true, Symbol("aria-label") => "$(demo.title) output");
               class=segmentation ? "image segmentation" : "image"),
         D.div(D.button("Start"; type="button", Symbol("data-start") => ""),
-              D.button("Stop"; type="button", Symbol("data-stop") => "", disabled=true), upload, compare, choices; class="controls"),
+              D.button("Stop"; type="button", Symbol("data-stop") => "", disabled=true),
+              reset, upload, compare, choices; class="controls"),
+        camera ? D.p("Drag to orbit · Right-drag or Shift-drag to pan · Scroll or pinch to zoom"; class="camera-help") : nothing,
         D.p("Ready"; role="status", class="status");
         class="demo", Symbol("data-manifest") => demo.manifest)
 end

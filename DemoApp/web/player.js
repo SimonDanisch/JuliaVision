@@ -199,7 +199,7 @@ function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo) {
         // Read ahead while keeping uploads and GPU commands in capture order.
         while (next < Math.min(steps.length, index + 8)) {
             const step = steps[next];
-            if (!["frame", "repeat", "prompt", "scores", "masks"].includes(step.name)) {
+            if (methods.has(step.name)) {
                 pending.set(next, materialize(step.args, signal, bitmap).then(
                     args => ({ args }), error => ({ error })));
             }
@@ -217,6 +217,166 @@ const yieldToPage = () => new Promise(resolve => setTimeout(resolve, 0));
 
 class WebGPUDeviceLost extends Error {}
 
+function studioCamera(card, { eye, target, fov, matrices }, signal) {
+    const surface = card.querySelector(".image");
+    const reset = card.querySelector("[data-camera-reset]");
+    const pointers = new Map();
+    const dx = eye[0] - target[0], dy = eye[1] - target[1], dz = eye[2] - target[2];
+    const initial = { target, distance: Math.hypot(dx, dy, dz),
+        yaw: Math.atan2(dx, -dy), pitch: Math.atan2(dz, Math.hypot(dx, dy)) };
+    let pose = initial;
+    let revision = 0, changedAt = -Infinity;
+    const listen = (node, name, callback, options) =>
+        node.addEventListener(name, callback, { ...options, signal });
+    const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+    const halfFov = Math.tan(fov * Math.PI / 360);
+    const basis = ({ yaw, pitch }) => {
+        const sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch);
+        return [[cy, sy, 0], [-sy * sp, cy * sp, cp], [sy * cp, -cy * cp, sp]];
+    };
+    function setPose(next) {
+        pose = next;
+        revision++;
+        changedAt = performance.now();
+    }
+    function move(x, y, pan, zoom = 1) {
+        const height = surface.clientHeight;
+        const distance = clamp(pose.distance * zoom, 1, 60);
+        const yaw = pose.yaw - (pan ? 0 : 2 * Math.PI * x / height);
+        const pitch = clamp(pose.pitch + (pan ? 0 : Math.PI * y / height), -1.48, 1.48);
+        let center = pose.target;
+        if (pan && (x || y)) {
+            const [right, up] = basis(pose);
+            const scale = 2 * pose.distance * halfFov / height;
+            center = center.map((v, i) => v + scale * (y * up[i] - x * right[i]));
+        }
+        if (center === pose.target && distance === pose.distance && yaw === pose.yaw && pitch === pose.pitch) return;
+        setPose({ target: center, yaw, pitch, distance });
+    }
+    const resetPose = () => { if (pose !== initial) setPose(initial); };
+    listen(reset, "click", resetPose);
+    listen(surface, "dblclick", resetPose);
+    listen(surface, "contextmenu", e => e.preventDefault());
+    listen(surface, "wheel", e => {
+        e.preventDefault();
+        const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? surface.clientHeight : 1;
+        move(0, 0, false, Math.exp(e.deltaY * scale * 0.0015));
+    }, { passive: false });
+    listen(surface, "pointerdown", e => {
+        if (e.button !== 0 && e.button !== 2) return;
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, pan: e.button === 2 });
+        surface.setPointerCapture(e.pointerId);
+        surface.classList.add("camera-dragging");
+    });
+    listen(surface, "pointermove", e => {
+        const before = pointers.get(e.pointerId);
+        if (!before) return;
+        const current = { ...before, x: e.clientX, y: e.clientY };
+        pointers.set(e.pointerId, current);
+        const x = current.x - before.x, y = current.y - before.y;
+        if (pointers.size > 1 && e.pointerType === "touch") {
+            const [, other] = [...pointers].find(([id]) => id !== e.pointerId);
+            const separation = p => Math.max(1, Math.hypot(p.x - other.x, p.y - other.y));
+            move(x / 2, y / 2, true, separation(before) / separation(current));
+        } else {
+            move(x, y, before.pan || e.shiftKey);
+        }
+    });
+    for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+        listen(surface, name, e => {
+            pointers.delete(e.pointerId);
+            if (!pointers.size) surface.classList.remove("camera-dragging");
+        });
+    }
+    surface.classList.add("camera-active");
+    reset.disabled = false;
+    signal.addEventListener("abort", () => {
+        surface.classList.remove("camera-active", "camera-dragging");
+        reset.disabled = true;
+        for (const id of pointers.keys()) {
+            if (surface.hasPointerCapture(id)) surface.releasePointerCapture(id);
+        }
+        pointers.clear();
+    }, { once: true });
+
+    return {
+        get revision() { return revision; },
+        get settled() { return performance.now() - changedAt >= 160; },
+        write(bytes) {
+            if (pose === initial) return bytes;
+            const [right, up, back] = basis(pose);
+            const position = pose.target.map((v, i) => v + pose.distance * back[i]);
+            const negativeDot = axis => -axis.reduce((sum, v, i) => sum + v * position[i], 0);
+            const data = bytes.slice();
+            // Hikari stores camera-to-world and its inverse in column-major order.
+            new Float32Array(data.buffer, matrices.world, 16).set([
+                ...right, 0, ...up, 0, ...back, 0, ...position, 1,
+            ]);
+            new Float32Array(data.buffer, matrices.view, 16).set([
+                right[0], up[0], back[0], 0, right[1], up[1], back[1], 0,
+                right[2], up[2], back[2], 0, negativeDot(right), negativeDot(up), negativeDot(back), 1,
+            ]);
+            return data;
+        },
+    };
+}
+
+async function runHikari(card, config, steps, loadStep, execute, signal) {
+    const canvas = card.querySelector("canvas");
+    const poster = card.querySelector("img");
+    const status = card.querySelector("[role=status]");
+    const camera = studioCamera(card, config, signal);
+    const { reset, sample, guides, preview, denoise, last } = config;
+    const play = async (first, end, revision, samples) => {
+        let bytes;
+        for (let index = first; index < end; index++) {
+            signal.throwIfAborted();
+            const step = steps[index];
+            if (step.name === "frame") {
+                // Keep showing raw frames during a continuous drag. A
+                // denoised frame is useful once it matches the current view.
+                if (index < denoise || camera.revision === revision) {
+                    paint(canvas, bytes, step.args);
+                    poster.hidden = true;
+                    status.textContent = `${samples} samples per pixel`;
+                }
+                continue;
+            }
+            let args = await loadStep(index);
+            if (index === reset) {
+                const [[upload], ...rest] = args;
+                args = [[{ ...upload, data: camera.write(upload.data) }], ...rest];
+            }
+            bytes = await execute(step, args) ?? bytes;
+        }
+    };
+    let revision = -1, samples = 0, nextDenoise = 4;
+    while (true) {
+        signal.throwIfAborted();
+        if (revision !== camera.revision) {
+            revision = camera.revision;
+            if (revision > 0) status.textContent = "Moving camera…";
+            samples = 0;
+            nextDenoise = 4;
+            await play(reset, sample);
+        }
+        if (samples < nextDenoise) {
+            await play(sample, guides);
+            samples++;
+            if (samples === 1 && revision > 0) {
+                await play(preview, denoise, revision, samples);
+            }
+        } else if (camera.settled) {
+            if (nextDenoise === 4) await play(guides, preview);
+            if (camera.revision === revision) await play(denoise, last, revision, samples);
+            nextDenoise += 10;
+        }
+        // Let pointer events replace the view between samples, including when
+        // the queue is waiting for the camera to settle before denoising.
+        await yieldToPage();
+    }
+}
+
 async function runDemo(card, stopSignal, retry = false) {
     const status = card.querySelector("[role=status]");
     const canvas = card.querySelector("canvas");
@@ -225,7 +385,8 @@ async function runDemo(card, stopSignal, retry = false) {
     const masks = card.querySelector("[data-mask]");
     const file = card.querySelector("input[type=file]")?.files[0];
     const lost = new AbortController();
-    const signal = AbortSignal.any([stopSignal, lost.signal]);
+    const cleanup = new AbortController();
+    const signal = AbortSignal.any([stopSignal, lost.signal, cleanup.signal]);
     let bitmap, webgpu, id, unwatchDevice;
     let phase = "opening the device";
     const release = () => {
@@ -257,11 +418,35 @@ async function runDemo(card, stopSignal, retry = false) {
         if (missing.length) throw new Error(`GPU features required by this demo: ${missing.join(", ")}`);
         status.textContent = "Loading shaders and model data…";
         const repeatTo = capture.steps.findIndex(step => step.name === "repeat");
-        const repeatFrom = capture.steps[repeatTo]?.args.start ?? 0;
-        const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom, repeatTo);
+        const cameraConfig = capture.steps.find(step => step.name === "camera")?.args;
+        const repeatFrom = cameraConfig?.reset ?? capture.steps[repeatTo]?.args.start ?? 0;
+        const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom, cameraConfig?.last ?? repeatTo);
         let lastRead, lastSamples, sampleOffset = 0;
         let point, prompt, maskBounds, scores;
         let queued = 0;
+        async function execute(step, args) {
+            if (!methods.has(step.name)) throw new Error(`Unsupported GPU command ${step.name}`);
+            signal.throwIfAborted();
+            phase = step.name;
+            const result = await webgpu[step.name](id, ...args);
+            signal.throwIfAborted();
+            if (["finish", "readBuffer", "readMapped"].includes(step.name)) queued = 0;
+            if (["submit", "replay"].includes(step.name) && ++queued === 8) {
+                // Bound GPU work and staging allocations on smaller devices.
+                if (await webgpu.finish(id)) throw new Error("A GPU kernel reported an error");
+                queued = 0;
+            }
+            if (step.name === "createPipeline" || step.name === "createComputePipelines" || step.name === "createRenderPipeline") {
+                for (const reply of Array.isArray(result) ? result : [result]) {
+                    if (!reply.ok) throw new Error(reply.messages?.map(m => m.message).join("\n") || "Could not build a WebGPU pipeline");
+                }
+            }
+            if (step.name === "readBuffer" || step.name === "readMapped") {
+                if (result.word) throw new Error("A GPU kernel reported an error");
+                return result.bytes ?? result;
+            }
+            if (step.name === "finish" && result) throw new Error("A GPU kernel reported an error");
+        }
         if (masks) {
             await poster.decode();
             masks.parentElement.hidden = true;
@@ -270,6 +455,10 @@ async function runDemo(card, stopSignal, retry = false) {
         for (let index = 0; index < capture.steps.length; index++) {
             signal.throwIfAborted();
             const step = capture.steps[index];
+            if (step.name === "camera") {
+                await runHikari(card, cameraConfig, capture.steps, loadStep, execute, signal);
+                return;
+            }
             if (step.name === "prompt") {
                 phase = "waiting for a click";
                 status.textContent = "Click the image to select an object.";
@@ -323,27 +512,7 @@ async function runDemo(card, stopSignal, retry = false) {
                 args = [commands.map(command => command.data?.prompt
                     ? {...command, data: prompt[command.data.prompt]} : command), ...rest];
             }
-            signal.throwIfAborted();
-            phase = step.name;
-            const result = await webgpu[step.name](id, ...args);
-            signal.throwIfAborted();
-            if (step.name === "readBuffer" || step.name === "readMapped") {
-                if (result.word) throw new Error("A GPU kernel reported an error");
-                lastRead = result.bytes ?? result;
-            }
-            if (step.name === "finish" && result) throw new Error("A GPU kernel reported an error");
-            if (["finish", "readBuffer", "readMapped"].includes(step.name)) queued = 0;
-            if (["submit", "replay"].includes(step.name) && ++queued === 8) {
-                // GPU work and staging allocations can accumulate while the host
-                // replays commands much faster than a small GPU can finish them.
-                if (await webgpu.finish(id)) throw new Error("A GPU kernel reported an error");
-                queued = 0;
-            }
-            if (step.name === "createPipeline" || step.name === "createComputePipelines" || step.name === "createRenderPipeline") {
-                for (const reply of Array.isArray(result) ? result : [result]) {
-                    if (!reply.ok) throw new Error(reply.messages?.map(m => m.message).join("\n") || "Could not build a WebGPU pipeline");
-                }
-            }
+            lastRead = await execute(step, args) ?? lastRead;
             if (index % 16 === 15) await yieldToPage();
         }
         signal.throwIfAborted();
@@ -365,6 +534,7 @@ async function runDemo(card, stopSignal, retry = false) {
         stopSignal.removeEventListener("abort", release);
         bitmap?.close();
         release();
+        cleanup.abort();
     }
 }
 
