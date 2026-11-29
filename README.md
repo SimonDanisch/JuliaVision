@@ -250,6 +250,19 @@ measurement, and that one is unchanged.
 
 Blanks are PyTorch baselines not yet written, not models that failed.
 
+## Continuous integration
+
+Each runner and shared kernel package has a Lavapipe job in GitHub Actions.
+A package change also selects suites that depend on it. Changes to the root Julia
+project, shared tooling, or CI run every suite. The **Run workflow** button
+can test one named package or the whole repository.
+
+Jobs use the repository's Julia project and reuse Julia's dependency and
+compilation caches. Hosted jobs exercise the available fixtures and numerical
+checks. GPU latency assertions run in the regular package suites on hardware.
+Full checkpoints for Bonsai, Horizon, Hunyuan3D, Qwen-Image, and TRELLIS.2
+are tested separately on hardware.
+
 ## Assets
 
 Graphs and weights are Julia artifacts on the `assets-v1` release, not files in
