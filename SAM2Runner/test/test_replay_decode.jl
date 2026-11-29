@@ -65,7 +65,14 @@ end
     refs = SAM2Runner.sam2refs()
     sam = SAM2Runner.sam2model(; backend = back, res = 1024)
     eager = eagermodel(sam)
-    feats = encode(sam, toback(back, refs["sam2_encoder/in0"]))
+    software = "--software-gpu" in ARGS
+    # Use the exported decoder inputs on hosted CI to exercise replay without
+    # re-running the full-resolution encoder for each frame.
+    feats = if software
+        ntuple(i -> Mantle.devicearray(back, refs["sam2_decoder/in$(i - 1)"]), 3)
+    else
+        encode(sam, toback(back, refs["sam2_encoder/in0"]))
+    end
     KA.synchronize(back)
 
     @testset "inputs that are not the plan's are staged by copy" begin
@@ -111,7 +118,7 @@ end
     end
 
     @testset "many clicks in a row" begin
-        for i in 1:12
+        for i in 1:(software ? 3 : 12)
             p, l = prompt(sam, [(0.1 + 0.06i, 0.5)], [true])
             mask, score = segment(sam, feats, [(0.1 + 0.06i, 0.5)], [true])
             @test size(mask) == (256, 256)
@@ -126,14 +133,15 @@ end
         # close an open batch; `Lava/test/test_replay_interleaved.jl` covers the
         # mechanism, this covers it through the decoder.
         scratch = KA.allocate(back, Float32, 1 << 16)
-        for i in 1:8
+        repeats = software ? 3 : 8
+        for i in 1:repeats
             fill!(scratch, Float32(i))                     # records, leaves a batch open
             p, l = prompt(sam, [(0.5, 0.4 + 0.01i)], [true])
             decode(sam, feats, p, l)                       # replays
             scratch .= scratch .* 2f0                      # records again
         end
         KA.synchronize(back)
-        @test all(==(16f0), Array(scratch))
+        @test all(==(2f0 * repeats), Array(scratch))
         m, _ = segment(sam, feats, [(0.5, 0.5)], [true])
         @test all(isfinite, Array(m))
     end
@@ -148,7 +156,11 @@ end
         maskA = copy(Array(decode(sam, feats, pt, lb)[1])); KA.synchronize(back)
         plans = sam.plans[]
 
-        feats2 = encode(sam, toback(back, refs["sam2_encoder/in0"] .* 0.5f0))
+        feats2 = if software
+            ntuple(i -> Mantle.devicearray(back, refs["sam2_decoder/in$(i - 1)"] .* 0.5f0), 3)
+        else
+            encode(sam, toback(back, refs["sam2_encoder/in0"] .* 0.5f0))
+        end
         KA.synchronize(back)
         replayed = copy(Array(decode(sam, feats2, pt, lb)[1])); KA.synchronize(back)
         @test sam.plans[] === plans            # reused, not rebuilt
@@ -157,20 +169,22 @@ end
         @test replayed == copy(Array(eager_decode(eager, sam, pt, lb)[1]))
     end
 
-    @testset "encode refreshes the decoder's feature buffers in place" begin
-        # The two graphs are exported under different precision policies, so
-        # three encoder outputs need converting before the decoder can read
-        # them. The conversion is per *frame* and lands in the plan's `feat`
-        # buffers: same addresses, new contents. A reallocation here would not
-        # be wrong — `decode` stages by copy — it would just cost the win.
-        p = sam.plans[]
-        before = p.feat
-        feats3 = encode(sam, toback(back, refs["sam2_encoder/in0"]))
-        KA.synchronize(back)
-        @test sam.plans[] === p
-        for i in 1:3
-            @test p.feat[i] === before[i]
-            @test Array(p.feat[i]) ≈ Array(feats3[i])
+    if !software
+        @testset "encode refreshes the decoder's feature buffers in place" begin
+            # The two graphs are exported under different precision policies, so
+            # three encoder outputs need converting before the decoder can read
+            # them. The conversion is per *frame* and lands in the plan's `feat`
+            # buffers: same addresses, new contents. A reallocation here would not
+            # be wrong — `decode` stages by copy — it would just cost the win.
+            p = sam.plans[]
+            before = p.feat
+            feats3 = encode(sam, toback(back, refs["sam2_encoder/in0"]))
+            KA.synchronize(back)
+            @test sam.plans[] === p
+            for i in 1:3
+                @test p.feat[i] === before[i]
+                @test Array(p.feat[i]) ≈ Array(feats3[i])
+            end
         end
     end
 end
