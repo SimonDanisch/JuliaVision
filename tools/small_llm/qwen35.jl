@@ -210,15 +210,14 @@ end
 linear!(g::DK.SemanticGraph,out,A::DK.KQuantMatrix,x;name)=
     DK.standardop!(g,"mm.default",(matrix(x),A);out=matrix(out),name)
 function linear!(g::Mantle.Graph,out,A::DK.KQuantMatrix,x;name,prepared=nothing)
-    m,k=size(A)
+    k=size(A,2)
     p=prepared===nothing ? DK.declare_q8!(DK.ActivationPrep(g),nothing,
         Mantle.viewof(x,(k,1));name=name*".q8") : prepared
     (p.k,p.columns)==(k,1) || throw(DimensionMismatch("linear prepared activation"))
     xq,xds=p.q,p.scales
     r=DK.q4krows(1)
-    dispatch(g,DK.kqgemv_kernels(A)[(1,r)],
-        (out,DK.kqarrays(A)...,xq,xds,out,identity,Int32(m),Int32(k÷256),Val(false)),
-        cld(cld(m,r),DK.Q4K_WG÷32)*DK.Q4K_WG;group=DK.Q4K_WG,name)
+    l=DK.kqgemv_launch(g.dev,out,A,xq,xds,nothing,identity,r)
+    dispatch(g,l.kern,l.args,l.ndrange;group=l.group,name)
 end
 
 function loadmodel(dir;quantize=:none,device=Mantle.Device("radeon"),quantcache=nothing)
