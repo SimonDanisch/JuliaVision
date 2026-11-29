@@ -51,8 +51,10 @@ too: Qwen-Image drew them, and the other models took it from there.
 | [`MatAnyoneRunner`](MatAnyoneRunner/README.md) | MatAnyone2: carries a mask through a clip as an alpha matte | **non-commercial** |
 | [`DepthAnythingRunner`](DepthAnythingRunner/README.md) | Depth Anything V2 Small: monocular depth | Apache-2.0 |
 | [`PPOCRRunner`](PPOCRRunner/README.md) | PP-OCRv6: text lines, what they say, and which way up a page is | Apache-2.0 |
+| [`PPDocLayoutRunner`](PPDocLayoutRunner/README.md) | PP-DocLayoutV3: detect document regions and reading order | Apache-2.0 |
 | [`UVDocRunner`](UVDocRunner/README.md) | UVDoc: straighten curved document pages | Apache-2.0 |
 | [`NeuralLUTRunner`](NeuralLUTRunner/README.md) | Image-Adaptive 3D LUT: a colour grade predicted per frame | Apache-2.0 |
+| [`OIDNRunner`](OIDNRunner/README.md) | Open Image Denoise: denoise rendered images and their albedo and normal guides | Apache-2.0 |
 | [`RIFERunner`](RIFERunner/README.md) | RIFE 4.26: frame interpolation | MIT |
 | [`BasicVSRRunner`](BasicVSRRunner/README.md) | BasicVSR++: 4x video upscaling | Apache-2.0 |
 | [`Hunyuan3DRunner`](Hunyuan3DRunner/README.md) | Hunyuan3D-2.1 shape: a mesh from one picture | **non-commercial** |
@@ -60,7 +62,8 @@ too: Qwen-Image drew them, and the other models took it from there.
 | [`KokoroRunner`](KokoroRunner/README.md) | Kokoro-82M: text to speech, 54 voices | Apache-2.0 |
 | [`BonsaiRunner`](BonsaiRunner/README.md) | Ternary Bonsai 2 27B: a language model in 1.58 bits | see upstream |
 | [`HorizonRunner`](HorizonRunner/README.md) | K2 Horizon 32B: Q4_K_M generation, graphs/tokenizer/weights as lazy artifacts | Apache-2.0 |
-| [`Trellis2Runner`](Trellis2Runner/README.md) | TRELLIS.2: image to textured mesh; ported, no published assets yet | see upstream |
+| [`Qwen3EmbeddingRunner`](Qwen3EmbeddingRunner/README.md) | Qwen3-Embedding-0.6B: text embeddings for retrieval | Apache-2.0 |
+| [`Trellis2Runner`](Trellis2Runner/README.md) | TRELLIS.2: image to textured mesh | see upstream |
 
 The repository itself has no LICENSE file yet. The pictures on this page start
 from Qwen-Image 2.1, whose licence is for non-commercial research use.
