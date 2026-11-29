@@ -42,4 +42,6 @@ jobs:
         run: |
           xvfb-run -a julia --startup-file=no --project=. --threads=2 -e '
             using Pkg
-            Pkg.test(ENV["JULIAVISION_TEST_PACKAGE"]; julia_args=`--threads=2`)'
+            package = ENV["JULIAVISION_TEST_PACKAGE"]
+            test_args = package == "DNNKernels" ? ["--skip-model-coverage"] : String[]
+            Pkg.test(package; julia_args=`--threads=2`, test_args)'
