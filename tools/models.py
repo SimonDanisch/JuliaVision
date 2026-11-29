@@ -138,47 +138,6 @@ MODELS = [
         pip="transformers",
     ),
     Model(
-        name="deepfilternet", package="DeepFilterRunner",
-        uuid="76ab6b05-7ff6-4b1b-98e3-d56aa964097a",
-        title="DeepFilterNet3", feature="voice denoising", license="MIT or Apache-2.0 (dual)",
-        upstream="https://github.com/Rikorose/DeepFilterNet",
-        files=[("https://github.com/Rikorose/DeepFilterNet/raw/main/models/DeepFilterNet3.zip", "DeepFilterNet3.zip")],
-        summary=(
-            "Room tone, hum and hiss off a dialogue track, in real time. Roughly 2 MB of "
-            "weights — the smallest model in the set by two orders of magnitude.\n\n"
-            "Nearly free once Whisper's FFT exists: it works in the complex STFT domain, "
-            "and `view_as_complex`/`view_as_real` are already ops the runtime has."
-        ),
-        inputs="complex STFT frames (1, T, F, 2)",
-        newops=["ERB filterbank (a small matmul, not a new op)"],
-        pip="deepfilternet",
-        note=("`deepfilternet` does not install into the project environment (numpy<2, "
-              "no CPython 3.12 wheel for `deepfilterlib`). The exporter needs a script "
-              "environment of its own, like `tools/demo_deepfilternet.py`."),
-    ),
-    Model(
-        name="demucs", package="DemucsRunner",
-        uuid="a4515a7e-7709-4c13-8f3d-d3adf643ca1a",
-        title="Demucs v4 (htdemucs)", feature="stem separation", license="MIT",
-        upstream="https://github.com/adefossez/demucs",
-        files=[("https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th", "htdemucs.th")],
-        summary=(
-            "Splits a mix into vocals / drums / bass / other. In an edit that means "
-            "pulling dialogue off a music bed, or replacing the bed and keeping the "
-            "dialogue. ~300 MB.\n\n"
-            "A different feature from DeepFilterNet3, not a better one: separation, not "
-            "denoising. It will not clean a noisy recording and DFN3 will not remove a "
-            "song. Both are cheap and both want the same FFT.\n\n"
-            "Hybrid Transformer Demucs runs two branches — waveform and spectrogram — and "
-            "sums them, so the graph carries a real FFT *inside* it rather than only in a "
-            "front end. That makes it the model that decides whether the FFT is a proper "
-            "device kernel or a host convenience."
-        ),
-        inputs="waveform (1, 2, 343980) at 44.1 kHz",
-        newops=["stft / istft on device", "lstm (the encoder's bottleneck)"],
-        pip="demucs",
-    ),
-    Model(
         name="kokoro", package="KokoroRunner",
         uuid="31480c1c-f298-4848-9ae9-978a73fb95d8",
         title="Kokoro-82M", feature="text -> speech", license="Apache-2.0",
@@ -295,31 +254,6 @@ MODELS = [
         # precision-suffixed name `export_basicvsrpp.py --precision fp32` writes.
         graphdir="basicvsrpp-fp32",
     ),
-    Model(
-        name="propainter", package="ProPainterRunner",
-        uuid="f30bad0e-6420-4ef0-ba68-abf723d394da",
-        title="ProPainter", feature="object removal / inpainting", license="S-Lab 1.0 (NON-COMMERCIAL)",
-        upstream="https://github.com/sczhou/ProPainter",
-        files=[
-            ("https://github.com/sczhou/ProPainter/releases/download/v0.1.0/ProPainter.pth", "ProPainter.pth"),
-            ("https://github.com/sczhou/ProPainter/releases/download/v0.1.0/raft-things.pth", "raft-things.pth"),
-            ("https://github.com/sczhou/ProPainter/releases/download/v0.1.0/recurrent_flow_completion.pth",
-             "recurrent_flow_completion.pth"),
-        ],
-        summary=(
-            "Remove a boom mic, a logo, a passer-by. SAM 2 produces the mask, this fills "
-            "the hole — which is why it is in the set at all: it compounds a model that is "
-            "already shipping rather than standing alone.\n\n"
-            "**Non-commercial.** S-Lab License 1.0, same as MatAnyone, from the same group "
-            "at NTU; commercial use is by arrangement with the authors. That is survivable "
-            "because it is its own package, exactly as MatAnyoneRunner already is — but the "
-            "editor must degrade gracefully without it rather than depend on it."
-        ),
-        inputs="masked frames (1, T, 3, H, W) + masks (1, T, 1, H, W)",
-        newops=["flow-guided propagation (scatter/gather along flow)",
-                "windowed temporal attention"],
-        checkout="ProPainter",
-    ),
 
     # ---- diffusion image editing; see the VRAM table in models-to-port.md ----
     Model(
@@ -346,42 +280,6 @@ MODELS = [
         inputs="prompt + 0..n reference images -> latent, denoised 4 steps, VAE decoded",
         newops=["group_norm", "VAE decoder", "sampler loop (host-side)"],
         note="weights in reference/models/FLUX.2-klein-4B via `hf download`; ~16 GB with the text encoder",
-    ),
-    Model(
-        name="qwenimageedit", package="QwenImageEditRunner",
-        uuid="dd5f9249-a9bb-4bd8-a662-2fbe122e846d",
-        title="Qwen-Image-Edit-2511", feature="instruction image editing (blocked)",
-        license="Apache-2.0",
-        upstream="https://huggingface.co/Qwen/Qwen-Image-Edit-2511",
-        files=[],
-        summary=(
-            "The model we wanted first, and it does not fit. 40.9 GB of transformer "
-            "plus a 16.6 GB Qwen2.5-VL text encoder against a ~16 GB budget.\n\n"
-            "Only Q4_0 (11.9 GB) and below leave room for the encoder and the editor, "
-            "and Q4_K_M — where quantised quality usually stops hurting — is 13.2 GB "
-            "and already too big. So this is blocked on an int4 dequant epilogue in "
-            "the GEMM, which is real engine work rather than a model port.\n\n"
-            "Kept in the registry because it is the target once quantisation exists."
-        ),
-        inputs="prompt + image -> edited image",
-        newops=["int4 dequant in the GEMM epilogue", "group_norm", "VAE decoder"],
-        note="BLOCKED: needs int4. See the VRAM table in models-to-port.md",
-    ),
-    Model(
-        name="zimage", package="ZImageRunner",
-        uuid="fc477ab7-e249-4da5-849a-327b5efffa1f",
-        title="Z-Image-Turbo (6B)", feature="text to image", license="Apache-2.0",
-        upstream="https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
-        files=[],
-        summary=(
-            "8-step text-to-image, 6B parameters. Published fp32 (24.6 GB), so ~12 GB "
-            "converted to bf16 — fits, but only just, and it is generation rather than "
-            "editing so it buys title cards and background plates rather than an edit "
-            "operation. Second to FLUX.2-klein on both counts."
-        ),
-        inputs="prompt -> image",
-        newops=["group_norm", "VAE decoder"],
-        note="fp32 upstream; convert to bf16 before judging VRAM",
     ),
     Model(
         name="hunyuan3d", package="Hunyuan3DRunner",

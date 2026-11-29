@@ -1,10 +1,9 @@
 # JuliaVision
 
-Neural networks and image kernels on the GPU, from Julia, through
-[Lava](https://github.com/SimonDanisch/Lava.jl) and Mantle: one SPIR-V module per
-kernel for every Vulkan driver, measured on NVIDIA and AMD. A graph runtime
-for models exported from PyTorch, the image kernels around them, and one package
-per model whose job is to have no cold start.
+JuliaVision runs neural networks and image processing on GPUs through
+[Mantle](https://github.com/SimonDanisch/Mantle.jl). It includes a graph runtime
+for models exported from PyTorch, GPU image kernels, and runner packages that
+load model artifacts and expose task-specific APIs.
 
 Every picture below was made by these packages on one Radeon 8060S, and the inputs
 too: Qwen-Image drew them, and the other models took it from there.
@@ -63,19 +62,6 @@ too: Qwen-Image drew them, and the other models took it from there.
 | [`HorizonRunner`](HorizonRunner/README.md) | K2 Horizon 32B: Q4_K_M generation, graphs/tokenizer/weights as lazy artifacts | Apache-2.0 |
 | [`Trellis2Runner`](Trellis2Runner/README.md) | TRELLIS.2: image to textured mesh; ported, no published assets yet | see upstream |
 | [`FluxKleinRunner`](FluxKleinRunner/README.md) | FLUX.2-klein 4B and 9B: text to image and multi-reference editing in 4 steps; graphs exported locally, bf16 weights read from the Hugging Face checkpoint, int8 for the 9B | Apache-2.0 (4B); 9B weights are **non-commercial** |
-
-Not ported yet, each a package that loads and precompiles with nothing to run:
-
-| package | what it will do | what it waits for |
-|---|---|---|
-| `ProPainterRunner` | object removal in video (**non-commercial**) | flow-guided propagation, windowed temporal attention |
-| `DemucsRunner` | stem separation | an on-device STFT inside the graph |
-| `DeepFilterRunner` | voice denoising | the complex STFT front end, an ERB filterbank |
-| `ZImageRunner` | text to image, Z-Image-Turbo 6B | `group_norm`, a VAE decoder |
-| `QwenImageEditRunner` | instruction edits, Qwen-Image-Edit-2511 | 57 GB of weights; an int4 dequant in the GEMM epilogue |
-
-Four of these are audio models, and `JuliaVision` is not where a speech
-recogniser belongs. Renaming is a separate job from porting.
 
 The repository itself has no LICENSE file yet. The pictures on this page start
 from Qwen-Image 2.1, whose licence is for non-commercial research use.

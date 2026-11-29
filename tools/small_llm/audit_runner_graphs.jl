@@ -1,8 +1,7 @@
 using JSON3
 import DNNKernels as AuditDK
 
-const RUNNER_GRAPH_PLACEHOLDERS = ["DeepFilterRunner","DemucsRunner","FluxKleinRunner",
-    "ProPainterRunner","QwenImageEditRunner","ZImageRunner"]
+const RUNNER_GRAPH_PLACEHOLDERS = ["FluxKleinRunner"]
 
 """Structural ratchet, not inference verification or a proof about every path.
 
