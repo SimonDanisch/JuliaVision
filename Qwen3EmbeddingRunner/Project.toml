@@ -12,7 +12,7 @@ QwenImageRunner = "c9f7083c-8461-4622-afdd-95dfb5dadffd"
 
 [sources]
 DNNKernels = {path = "../DNNKernels"}
-Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/lava-refactor"}
+Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "main"}
 QwenImageRunner = {path = "../QwenImageRunner"}
 
 [extras]

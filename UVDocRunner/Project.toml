@@ -25,10 +25,10 @@ VulkanCore = "2"
 # Vulkan and VulkanCore are listed in `[deps]` so that a standalone test resolves
 # them here.
 [sources]
-DNNKernels = {url = "https://github.com/SimonDanisch/JuliaVision.git", rev = "sd/mantle-dev", subdir = "DNNKernels"}
-GPUFiltering = {url = "https://github.com/SimonDanisch/JuliaVision.git", rev = "sd/mantle-dev", subdir = "GPUFiltering"}
+DNNKernels = {path = "../DNNKernels"}
+GPUFiltering = {path = "../GPUFiltering"}
 Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
-Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/lava-refactor"}
+Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "main"}
 
 [extras]
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
