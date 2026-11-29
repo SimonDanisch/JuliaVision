@@ -11,8 +11,8 @@ const STUDIO_EYE = Point3f(0, -12, 5.5)
 const STUDIO_TARGET = Point3f(0, 0, 0.9)
 const STUDIO_FOV = 30f0
 
-function studio_film(device)
-    film = Hikari.Film(device, Hikari.Film(Point2f(256, 256)))
+function studio_film(device, resolution=256)
+    film = Hikari.Film(device, Hikari.Film(Point2f(resolution, resolution)))
     camera = Hikari.PerspectiveCamera(STUDIO_EYE, STUDIO_TARGET, film;
                                      up=Vec3f(0, 0, 1), fov=STUDIO_FOV)
     return film, camera
@@ -38,9 +38,9 @@ end
 
 function hikari(c, device)
     scene = StudioLogo.scene(device)
-    film, camera = studio_film(device)
+    film, camera = studio_film(device, 512)
     integrator = Hikari.VolPath(; samples=1, max_depth=24)
-    denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=256)
+    denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=512)
     filtered = similar(film.framebuffer)
     try
         sample!() = Hikari.render!(integrator, scene, film, camera; samples=1, finalize_framebuffer=false)
@@ -218,6 +218,6 @@ function flatten_document(c, device)
 end
 
 const DEMOS = map(DEMO_CATALOG[1:end-1], (hikari, neurallut, depthanything, denoise, flatten_document),
-    (176<<20, 32<<20, 224<<20, 96<<20, 128<<20)) do demo, run, memory
+    (512<<20, 32<<20, 224<<20, 96<<20, 128<<20)) do demo, run, memory
     (; demo..., run, memory)
 end

@@ -2,10 +2,11 @@
 
 The Bonito export runs the Hikari studio logo scene, Neural LUT, Depth Anything
 V2, Open Image Denoise, UVDoc, and SAM 2.1 in the browser. The image demos show
-the input before processing. In Hikari, drag to orbit, right-drag or Shift-drag
-to pan, and scroll or pinch to zoom. Reset camera or double-click to restore the
-studio view. Moving the camera restarts sampling. Once the view settles, OIDN
-filters the four-sample frame and updates every ten more samples until Stop.
+the input before processing. Hikari renders at 512 × 512. Drag to orbit,
+right-drag or Shift-drag to pan, and scroll or pinch to zoom. Reset camera or
+double-click to restore the studio view. Moving the camera restarts sampling.
+Once the view settles, OIDN filters the four-sample frame and updates every ten
+more samples until Stop.
 Start SAM 2.1, click the image, and choose among three mask proposals. Another
 click reuses the current image embedding.
 

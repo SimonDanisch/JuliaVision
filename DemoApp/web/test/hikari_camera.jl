@@ -35,6 +35,7 @@ function smoke_hikari_camera(url)
             @assert timedwait(() -> evaluate(predicate) || evaluate("stopButton.disabled"), secs; pollint=0.05) == :ok &&
                 evaluate(predicate) status()
         waitfor("!reset.disabled && cameraFrames.some(f => f.samples >= 14)", 120)
+        @assert evaluate("canvas.width === 512 && canvas.height === 512")
         builds = evaluate("builds")
         evaluate("var initial = cameraFrames.find(f => f.samples === 4).bytes; surface.scrollIntoView({block:'center'}); true")
         x, y = round.(Int, evaluate("""
