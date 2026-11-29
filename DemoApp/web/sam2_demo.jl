@@ -18,7 +18,11 @@ function sam2(c, device, export_dir)
     # Compile the decoder recording once. The browser keeps the embedding and
     # replays the same decoder with the visitor's prompt bytes.
     pt, lb = SAM2Runner.prompt(model, [(0.53, 0.50)], [true])
-    SAM2Runner.decode(model, features, pt, lb)
+    _, scores = SAM2Runner.decode(model, features, pt, lb)
+    # Each score occupies a whole WebGPU copy word, so the browser can read
+    # exactly the three scores even if the model's Float16 view is unaligned.
+    quality_buffer = similar(scores, Float32)
+    quality_buffer .= scores
     Mantle.waitidle(device)
     start = length(c.steps)
     width, height = size(host)
@@ -32,7 +36,8 @@ function sam2(c, device, export_dir)
         upload["data"] = merge(upload["data"], (; prompt))
     end
     masks, scores = SAM2Runner.decode(model, features, pt, lb)
-    quality = Array(scores)
+    quality_buffer .= scores
+    quality = Array(quality_buffer)
     push!(c.steps, (; name="scores", args=(; bytes_per_channel=sizeof(eltype(quality)))))
     logits = Array(masks)
     w, h, count, _ = size(logits)
