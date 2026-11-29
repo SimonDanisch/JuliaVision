@@ -142,12 +142,8 @@ end
 """
 One 1x1 convolution as a declared plan, through the real `emitop!`.
 
-Through the emit and not through `gemm!` directly, because what is at stake is
-the ROUTE: which of the two lowerings `emitop!` picks, and whether the bias and
-the folded activation survive it. `kernels` comes back so the test can say the
-implicit-GEMM kernel was not the one that ran, and `calls` beside it because a backend
-that answers `librarygemm` declares the product as a library CALL — which has no kernel
-at all, so its absence from `kernels` is not evidence of anything.
+Return the recorded kernel and library call names so the test can check which
+lowering `emitop!` selected. Both lowerings must preserve the bias and activation.
 """
 function onebyoneplan(dev, x, w, bias, od; act::Symbol = :none)
     g = MC.Graph(dev)
@@ -194,9 +190,11 @@ function onebyoneref(x, w, bias, act::Symbol)
     return out
 end
 
-@testset "a 1x1 convolution is declared as a GEMM" begin
+@testset "1x1 convolution routes according to GEMM support" begin
     dev = MC.Device()
-    back = dev
+    caps = MC.caps(dev)
+    native = MC.native_gemm_available(dev, Float16, Float16, Float16)
+    staged = DK.coopmatkernels(caps)
     # `N = 2` is here for the per-plane loop: `(W, H, Cout, N)` puts the batch
     # outermost, so one reshape over all of it would interleave the planes.
     #
@@ -212,15 +210,14 @@ end
         hb = Float16.(randn(Float32, Cout) .* 0.2f0)
         got, kernels, calls = onebyoneplan(dev, hx, hw, hb, (Wi, Wi, Cout, N); act)
         ref = onebyoneref(hx, hw, hb, act)
-        @test !any(==("conv2d_igemm_ki!"), kernels)
-        # The contract here is the PRODUCT route, not one backend's evidence of it.
-        # Vulkan lowers this to its cooperative-matrix GEMM and Metal recorded its
-        # simdgroup one, both kernels whose name says gemm; a backend that answers
-        # `librarygemm` declares a call instead, which is the same route through
-        # something with no kernel to name.
-        # Any case: the RTX 4000 Ada's product is `BlockedGEMM`.
-        @test any(k -> occursin(r"gemm"i, k), kernels) ||
-              any(c -> occursin(r"gemm"i, c), calls)
+        implicit = any(==("conv2d_igemm_ki!"), kernels)
+        if native || (staged && iszero(Wi^2 % caps.tile) && iszero(Cin % caps.tile))
+            @test !implicit
+            @test any(k -> occursin(r"gemm"i, k), kernels) ||
+                  any(c -> occursin(r"gemm"i, c), calls)
+        elseif !staged
+            @test implicit
+        end
         @test maximum(abs, Float32.(got) .- ref) / maximum(abs, ref) < 5e-3
         act === :relu && @test minimum(Float32.(got)) >= 0f0
         GC.gc()
