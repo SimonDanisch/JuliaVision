@@ -70,13 +70,13 @@ from Qwen-Image 2.1, whose licence is for non-commercial research use.
 
 ## Getting started
 
-Clone this repository and [Lava](https://github.com/SimonDanisch/Lava.jl) and
-`Pkg.develop` the packages you want into one environment; `[sources]` in each
-`Project.toml` says where Lava lives, since it is not in the General registry.
+From the JuliaVision checkout, start Julia with `julia --project=.` and run
+`import Pkg; Pkg.instantiate()`. The project resolves the GPU stack and the
+runner packages together.
 
 ```julia
-using SAM2Runner, FileIO
-img  = permutedims(load("fox.jpg"))                     # (W, H): x first
+using SAM2Runner
+# img[x, y] is a width-first RGB image.
 mask = segment(img, [(0.5, 0.55)])                      # one click, normalized
 mask = segment(img, [(0.3, 0.4), (0.8, 0.9, false)])    # include, and exclude
 ```
