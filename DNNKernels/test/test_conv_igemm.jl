@@ -88,6 +88,13 @@ end
     @test DK.convindex(1:2, 1:2, 1:typemax(Int32)) === Int32
 end
 
+@testset "Implicit GEMM tile fits the device's shared memory" begin
+    portable = MC.DeviceCaps(false, 0, 32, 0, 16 << 10, 256, 32, 0)
+    native = MC.DeviceCaps(portable; sharedbudget=32 << 10)
+    @test DK.convtiles(256, 4096, native, Float32) == DK.CONV_SHAPE_128x128
+    @test DK.convtiles(256, 4096, portable, Float32) == (128, 128, 8, 256, 8, 8)
+end
+
 function declaredconv(be)
     dev = MC.todevice(be)
     Random.seed!(3)

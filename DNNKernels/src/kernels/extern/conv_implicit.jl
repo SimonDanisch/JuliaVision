@@ -93,6 +93,19 @@ function convtiles(K::Int, NPQ::Int; cores::Int = 32)
     end
 end
 
+function convtiles(K::Int, NPQ::Int, caps::M.DeviceCaps, ::Type{ACC}) where {ACC}
+    tile = convtiles(K, NPQ; cores=caps.cores)
+    bk, bp, br, wg, tk, tp = tile
+    # The kernel stages two padded tiles in the accumulator type. Shorten
+    # the reduction tile if necessary, preserving its power-of-two steps.
+    reduction = (caps.sharedbudget ÷ sizeof(ACC) - 4bk) ÷ (bk + bp + 4)
+    reduction >= br && return tile
+    min_reduction = max(1, wg ÷ bp)
+    reduction >= min_reduction || throw(ArgumentError(
+        "Implicit GEMM cannot stage this tile in $(caps.sharedbudget) shared bytes"))
+    return (bk, bp, prevpow(2, reduction), wg, tk, tp)
+end
+
 # `ACC` is the accumulator and shared-memory element type, and it is passed as a
 # static parameter rather than computed in the body as `accum(eltype(x))`.
 # `@localmem` with a type that is a *local variable* rather than a static
@@ -146,7 +159,8 @@ function convolution_igemm!(ctx, out, x, w, bias, stride, padding, dilation; act
     # The shader-core count comes off the context, not from the literal 48 this
     # was tuned against: the whole rule is "at least two tiles per core", so on a
     # part with a different count it picks the wrong block outright.
-    BS_K, BS_NPQ, BS_CRS, WG, TS_K, TS_NPQ = convtiles(Cout, NPQ; cores = ctx.dev.cores)
+    ACC = accum(eltype(x))
+    BS_K, BS_NPQ, BS_CRS, WG, TS_K, TS_NPQ = convtiles(Cout, NPQ, ctx.dev, ACC)
     nbk = cld(Cout, BS_K)
     nbn = cld(NPQ, BS_NPQ)
     backend = ctx.backend
@@ -188,7 +202,7 @@ function convolution_igemm!(ctx, out, x, w, bias, stride, padding, dilation; act
     # declared path in `emit.jl` dispatches the same function.
     I = convindex(out, x, w)
     harnesslaunch!(backend, conv2d_igemm_ki!,
-        acc, x, w, bias, Val(accum(eltype(x))), Val(splitk), Val(kact),
+        acc, x, w, bias, Val(ACC), Val(splitk), Val(kact),
         Val(BS_K), Val(BS_CRS), Val(BS_NPQ), Val(TS_K), Val(TS_NPQ),
         Val(KWk), Val(KHk),
         Val(stride[1]), Val(stride[2]), Val(padding[1]), Val(padding[2]),

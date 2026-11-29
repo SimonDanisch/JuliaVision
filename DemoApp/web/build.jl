@@ -10,7 +10,8 @@ include("sam2_demo.jl")
 
 function capture_demo(output, demo)
     capture = Capture(output)
-    device = Mantle.webgpudevice(; memory=demo.memory, max_heap_size=128<<20, record_call=capture)
+    device = Mantle.webgpudevice(; memory=demo.memory, max_heap_size=128<<20, portable_compute=true,
+                                record_call=capture)
     try
         image = demo.run(capture, device)
         length(Set(image)) > 16 || error("$(demo.id) produced a flat image")

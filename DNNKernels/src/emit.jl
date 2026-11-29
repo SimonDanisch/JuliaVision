@@ -5703,10 +5703,10 @@ function emitop!(emitctx::EmitCtx, op::Op, ::Val{Symbol("convolution.default")})
     cm isa ConvCoopMatPlan &&
         return emitconvcoopmat!(emitctx, op, cm, x, w, bias, out, stride, pad, dil, act)
 
-    scalarconvworth(out, x, w) && act in (:none, :relu) &&
+    M.staged_gemm_fits(caps) && scalarconvworth(out, x, w) && act in (:none, :relu) &&
         return emitconvscalar!(emitctx, op, x, w, bias, out, stride, pad, dil, act)
 
-    BS_K, BS_NPQ, BS_CRS, WG, TS_K, TS_NPQ = convtiles(Cout, NPQ; cores)
+    BS_K, BS_NPQ, BS_CRS, WG, TS_K, TS_NPQ = convtiles(Cout, NPQ, caps, ACC)
     nbk = cld(Cout, BS_K)
     nbn = cld(NPQ, BS_NPQ)
     # The split accumulates into the same Float32 buffer.

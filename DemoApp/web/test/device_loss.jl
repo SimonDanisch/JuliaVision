@@ -2,9 +2,9 @@ using ElectronCall, Mantle, Bonito
 
 # Exercise the published player on a real WebGPU adapter. Destroy the device
 # immediately before a real mapAsync call to force the readback failure.
-function smoke_device_loss(url)
+function smoke_device_loss(url; electron_args=String[])
     ext = Base.get_extension(Mantle, :MantleWebGPUExt)
-    app = ElectronCall.Application(; additional_electron_args=ext.electron_args())
+    app = ElectronCall.Application(; additional_electron_args=[ext.electron_args(); electron_args])
     try
         win = ElectronCall.Window(app, url; width=430, height=900)
         evaluate(js) = ElectronCall.@js win js

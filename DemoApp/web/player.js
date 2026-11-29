@@ -246,7 +246,7 @@ async function runDemo(card, stopSignal, retry = false) {
         webgpu = await executor();
         signal.throwIfAborted();
         const required = capture.features;
-        const info = await webgpu.open(undefined, required, 1);
+        const info = await webgpu.open(undefined, required, 1, true);
         id = info.id;
         unwatchDevice = webgpu.watchDeviceLoss(id, details => {
             const message = details.message ? ` ${details.message}` : "";
