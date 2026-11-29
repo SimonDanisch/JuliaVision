@@ -1,13 +1,14 @@
 module WebDemoPage
 
 using Bonito
+using SHA: sha256
 const D = Bonito.DOM
 
 const DEMO_CATALOG = (
     (; id="hikari", title="Hikari", detail="Progressive path tracing with OIDN", image_input=false),
     (; id="neurallut", title="Neural LUT", detail="Image-adaptive color grading", image_input=true),
     (; id="depth", title="Depth Anything V2", detail="Depth from a single image", image_input=true),
-    (; id="oidn", title="Open Image Denoise", detail="Recover detail from a noisy image", image_input=false),
+    (; id="oidn", title="Open Image Denoise", detail="Denoise a four-sample path-traced render", image_input=false),
     (; id="uvdoc", title="UVDoc", detail="Flatten a curved document", image_input=true),
     (; id="sam2", title="SAM 2.1", detail="Click an object, then choose a mask", image_input=true),
 )
@@ -61,7 +62,8 @@ function export_page(output; selected=map(d -> d.id, DEMO_CATALOG))
         for file in (poster, manifest)
             isfile(joinpath(root, file)) || error("Missing WebGPU capture file: $file")
         end
-        return (; demo..., poster, manifest)
+        fingerprint = first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
+        return (; demo..., poster="$poster?v=$fingerprint", manifest)
     end
     Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file);
         asset_server=Bonito.AssetFolder(root, root))

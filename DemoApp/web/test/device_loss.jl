@@ -12,8 +12,11 @@ function smoke_device_loss(url; electron_args=String[])
             (() => {
                 const request = GPUAdapter.prototype.requestDevice;
                 const map = GPUBuffer.prototype.mapAsync;
+                const compile = GPUDevice.prototype.createComputePipelineAsync;
+                const diagnostics = GPUShaderModule.prototype.getCompilationInfo;
                 let device;
-                window.webgpuTest = {attempts: 0, drops: 0, remaining: 1};
+                let dropDiagnostics = false;
+                window.webgpuTest = {attempts: 0, drops: 0, remaining: 1, compileDrops: 0};
                 GPUAdapter.prototype.requestDevice = async function (...args) {
                     device = await request.apply(this, args);
                     window.webgpuTest.attempts++;
@@ -26,6 +29,22 @@ function smoke_device_loss(url; electron_args=String[])
                         device.destroy();
                     }
                     return map.apply(this, args);
+                };
+                GPUDevice.prototype.createComputePipelineAsync = function (...args) {
+                    if (window.webgpuTest.dropCompilation) {
+                        window.webgpuTest.dropCompilation = false;
+                        dropDiagnostics = true;
+                        return Promise.reject(new Error("Compilation interrupted"));
+                    }
+                    return compile.apply(this, args);
+                };
+                GPUShaderModule.prototype.getCompilationInfo = function (...args) {
+                    if (dropDiagnostics) {
+                        dropDiagnostics = false;
+                        window.webgpuTest.compileDrops++;
+                        return Promise.reject(new Error("Instance dropped error in getCompilationInfo"));
+                    }
+                    return diagnostics.apply(this, args);
                 };
                 return true;
             })()
@@ -49,10 +68,13 @@ function smoke_device_loss(url; electron_args=String[])
         @assert evaluate("!$card.querySelector('[data-start]').disabled")
         println("Repeated device loss is reported after one retry and leaves Start available")
 
-        evaluate("window.webgpuTest.remaining = 0; true")
+        attempts = evaluate("window.webgpuTest.attempts")
+        evaluate("Object.assign(window.webgpuTest, {remaining: 0, dropCompilation: true}); true")
         start()
         @assert timedwait(stop_disabled, 100; pollint=0.1) == :ok status()
         @assert status() == "Complete" status()
+        @assert evaluate("[window.webgpuTest.attempts, window.webgpuTest.compileDrops]") == [attempts + 2, 1]
+        println("A dropped compilation instance opened a fresh device and produced an image")
     finally
         close(app)
     end

@@ -356,7 +356,7 @@ async function runDemo(card, stopSignal, retry = false) {
         // device.lost. Let the loss notification supply its own message.
         if (error.name === "AbortError" && !signal.aborted) await yieldToPage();
         signal.throwIfAborted();
-        if (/\bdevice\]? (?:is |was )?lost\b/i.test(error.message)) {
+        if (/\bdevice\]? (?:is |was )?lost\b|instance dropped error in getCompilationInfo/i.test(error.message)) {
             lost.abort(new WebGPUDeviceLost(`WebGPU device lost during ${phase}. ${error.message}`));
             signal.throwIfAborted();
         }

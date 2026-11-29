@@ -3,15 +3,19 @@ using GeometryBasics: Point2f, Point3f, Vec3f
 using FileIO: load
 import KernelAbstractions as KA
 using Hikari, Mantle, NeuralLUTRunner, DepthAnythingRunner, OIDNRunner, UVDocRunner
-using Random: Xoshiro, randn
 
 include("hikari_studio.jl")
 
-function hikari(c, device)
-    scene = StudioLogo.scene(device)
+function studio_film(device)
     film = Hikari.Film(device, Hikari.Film(Point2f(256, 256)))
     camera = Hikari.PerspectiveCamera(Point3f(0, -12, 5.5), Point3f(0, 0, 0.9), film;
                                      up=Vec3f(0, 0, 1), fov=30f0)
+    return film, camera
+end
+
+function hikari(c, device)
+    scene = StudioLogo.scene(device)
+    film, camera = studio_film(device)
     integrator = Hikari.VolPath(; samples=1, max_depth=24)
     denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=256)
     filtered = similar(film.framebuffer)
@@ -77,42 +81,75 @@ function depthanything(c, device)
     return Gray{Float32}.((values .- lo) ./ max(hi - lo, eps(Float32)))
 end
 
+function denoise_sample()
+    device = Mantle.Device()
+    scene = StudioLogo.scene(device)
+    film, camera = studio_film(device)
+    integrator = Hikari.VolPath(; samples=1, max_depth=24)
+    try
+        Hikari.launch_single_ray_guides!(film, scene, camera; has_infinite_lights=false)
+        Hikari.render!(integrator, scene, film, camera; samples=4)
+        preview = Array(Hikari.postprocess!(film))
+        return (; preview, color=Array(film.framebuffer), albedo=Array(film.albedo),
+                normal=Array(film.normal))
+    finally
+        close(integrator)
+        Hikari.free!(film)
+    end
+end
+
 function denoise(c, device)
-    sample = sample_photo("fox", 256)
-    rng = Xoshiro(42)
-    noisy = map(sample) do px
-        values = map((red(px), green(px), blue(px))) do channel
-            return clamp(channel + (0.02f0 + 0.16f0 * sqrt(channel)) * randn(rng, Float32), 0f0, 1f0)
+    sample = denoise_sample()
+    PNGFiles.save(joinpath(c.root, "oidn.png"), sample.preview)
+    film, _ = studio_film(device)
+    denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=256)
+    color = Mantle.devicearray(device, sample.color)
+    try
+        copyto!(film.albedo, sample.albedo)
+        copyto!(film.normal, sample.normal)
+        OIDNRunner.denoise!(denoiser, film.framebuffer, color, film.albedo, film.normal; clean_aux=true)
+        return frame!(c, Hikari.postprocess!(film; wait=false); channels=4)
+    finally
+        OIDNRunner.release!(denoiser)
+        Hikari.free!(film)
+    end
+end
+
+function curved_invoice()
+    path = joinpath(@__DIR__, "..", "..", "PPDocLayoutRunner", "test", "invoice.png")
+    flat = load(path)
+    h, w = size(flat)
+    height, width = 1024, 768
+    return map(CartesianIndices((width, height))) do ij
+        x, y = Tuple(ij)
+        v = (y - 1) / (height - 1)
+        margin = 0.025 + 0.03v
+        u = ((x - 1) / (width - 1) - margin) / (1 - 2margin)
+        0 <= u <= 1 || return RGB{Float32}(0.18, 0.20, 0.22)
+        bend = 0.075sinpi(u) + 0.02u
+        t = (v - 0.035 - bend) / 0.84
+        0 <= t <= 1 || return RGB{Float32}(0.18, 0.20, 0.22)
+        sy, sx = 1 + (h - 1) * t, 1 + (w - 1) * u
+        iy, ix = floor(Int, sy), floor(Int, sx)
+        fy, fx = sy - iy, sx - ix
+        p00, p01 = flat[iy, ix], flat[iy, min(ix + 1, w)]
+        p10, p11 = flat[min(iy + 1, h), ix], flat[min(iy + 1, h), min(ix + 1, w)]
+        values = map((red, green, blue)) do channel
+            mix(a, b, f) = (1 - f) * Float32(channel(a)) + f * Float32(channel(b))
+            (1 - fy) * mix(p00, p01, fx) + fy * mix(p10, p11, fx)
         end
         return RGB{Float32}(values...)
-    end
-    PNGFiles.save(joinpath(c.root, "oidn.png"), noisy)
-    color = Mantle.devicearray(device, noisy)
-    albedo = Mantle.devicearray(device, sample)
-    normal = Mantle.devicearray(device, fill(RGB{Float32}(0, 0, 1), size(sample)))
-    output = similar(color)
-    denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32)
-    frame!(c, color; channels=3)
-    OIDNRunner.denoise!(denoiser, output, color, albedo, normal; clean_aux=true, scale=1f0)
-    return map(frame!(c, output; channels=3)) do px
-        RGB{Float32}(clamp(red(px), 0f0, 1f0), clamp(green(px), 0f0, 1f0), clamp(blue(px), 0f0, 1f0))
     end
 end
 
 function flatten_document(c, device)
-    path = joinpath(@__DIR__, "..", "..", "PPDocLayoutRunner", "test", "invoice.png")
-    flat = sample_image(path, 320)
-    height, width = size(flat)
-    # Curve the printed lines in the sample while keeping the page edges in view.
-    paper = [flat[clamp(y - round(Int, 15 * sinpi(x / width)), 1, height), x]
-             for x in 1:width, y in 1:height]
+    paper = curved_invoice()
     PNGFiles.save(joinpath(c.root, "uvdoc.png"), permutedims(paper))
     model = UVDocRunner.uvdoc(; backend=device)
     try
         page = UVDocRunner.pageinput!(model, size(paper))
         pixels = Mantle.storage(page.pixels)
         input!(c, device, pixels, paper; xfirst=true)
-        frame!(c, pixels; channels=3, xfirst=true)
         UVDocRunner.unwarp!(model, page)
         return frame!(c, Mantle.storage(page.output); channels=3, xfirst=true)
     finally
