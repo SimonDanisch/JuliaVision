@@ -151,7 +151,7 @@ async function runDemo(card, signal) {
         webgpu = await executor();
         signal.throwIfAborted();
         const required = capture.features;
-        const info = await webgpu.open("high-performance", required, 1);
+        const info = await webgpu.open(undefined, required, 1);
         id = info.id;
         const missing = required.filter(feature => !info.features.includes(feature));
         if (missing.length) throw new Error(`GPU features required by this demo: ${missing.join(", ")}`);

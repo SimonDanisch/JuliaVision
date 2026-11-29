@@ -11,6 +11,7 @@ nav a { color: #eee; font-weight: 650; text-decoration: none; }
 main > header { margin: clamp(2rem, 7vw, 6rem) 0 2.2rem; }
 h1 { margin: 0; font-size: clamp(2.5rem, 6vw, 5.2rem); line-height: 1.02; letter-spacing: -.067em; }
 h2 { margin: 0; letter-spacing: -.035em; }
+main h1, .demo h2 { color: #f1f1eb; }
 p { color: #b6beb3; margin: .4rem 0 0; }
 .demos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; align-items: start; }
 @media (max-width: 48rem) { .demos { grid-template-columns: minmax(0, 1fr); } }
