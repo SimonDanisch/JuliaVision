@@ -44,8 +44,9 @@ import export_graphs as EG  # noqa: E402
 MAXPOINTS = 16
 
 # size => (checkpoint artifact, file in it, config inside the `sam2` package).
-# Only the large checkpoint is packed; `small` names the artifact it would be.
+# Only the large checkpoint is packed. Other variants can use --checkpoint.
 CKPTS = {
+    "tiny": ("sam2-tiny-ckpt", "sam2.1_hiera_tiny.pt", "configs/sam2.1/sam2.1_hiera_t.yaml"),
     "large": ("sam2-large-ckpt", "sam2.1_hiera_large.pt", "configs/sam2.1/sam2.1_hiera_l.yaml"),
     "small": ("sam2-small-ckpt", "sam2.1_hiera_small.pt", "configs/sam2.1/sam2.1_hiera_s.yaml"),
 }
@@ -129,7 +130,7 @@ def device():
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def build(size, dev=None):
+def build(size, dev=None, *, checkpoint=None, resolution=None):
     # `sam2` is used straight from its source tree (the `sam2-src` artifact), like
     # MatAnyone2 (see `common.bootstrap`) — not installed, so the venv stays what
     # the exporter actually needs. Putting it on the path HERE rather than at
@@ -145,13 +146,17 @@ def build(size, dev=None):
     from sam2.build_sam import build_sam2
 
     ckptartifact, ckpt, cfg = CKPTS[size]
-    model = build_sam2(cfg, str(artifact(ckptartifact) / ckpt), device=dev or device())
+    checkpoint = checkpoint or artifact(ckptartifact) / ckpt
+    overrides = [] if resolution is None else [f"model.image_size={resolution}"]
+    model = build_sam2(cfg, str(checkpoint), device=dev or device(), hydra_overrides_extra=overrides)
     return model.eval()
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--size", default="large", choices=sorted(CKPTS))
+    ap.add_argument("--checkpoint", type=Path)
+    ap.add_argument("--resolution", type=int)
     ap.add_argument("--points", type=int, default=MAXPOINTS,
                     help="point slots the decoder graph is exported for; "
                          "unused slots carry label -1")
@@ -170,7 +175,7 @@ def main():
     out = Path(args.out or (ROOT / "gen" / "graphs" / f"sam2-{args.size}"))
     out.mkdir(parents=True, exist_ok=True)
 
-    model = build(args.size)
+    model = build(args.size, checkpoint=args.checkpoint, resolution=args.resolution)
     dev = next(model.parameters()).device
     res = model.image_size
     image = torch.zeros(1, 3, res, res, device=dev)

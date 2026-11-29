@@ -66,25 +66,30 @@ end
 
 image_size(image, xfirst) = xfirst ? reverse(size(image)) : size(image)
 
-function frame!(c, pixels; channels, samples=nothing, xfirst=false)
+function frame!(c, pixels; channels, samples=nothing, xfirst=false, display=nothing)
     image = Array(pixels)
     last(c.steps).name == "readBuffer" || error("Expected a final heap read for the image")
     height, width = image_size(image, xfirst)
     bytes_per_channel = sizeof(eltype(image)) ÷ channels
     bytes_per_channel in (2, 4) || error("Expected Float16 or Float32 image channels")
-    push!(c.steps, (; name="frame", args=(; width, height, channels, bytes_per_channel, samples, xfirst)))
+    push!(c.steps, (; name="frame", args=(; width, height, channels, bytes_per_channel, samples, xfirst, display)))
     return xfirst ? permutedims(image) : image
 end
 
-function input!(c, device, destination, image; channels=3, xfirst=false)
+function upload_step!(c, device, destination, data)
     Mantle.flush!(device)
     before = length(c.steps)
-    copyto!(destination, image)
+    copyto!(destination, data)
     length(c.steps) == before + 1 || error("The input upload did not fit in one submission")
     step = last(c.steps)
     step.name == "submit" || error("Expected an image upload submission")
     upload = only(first(step.args))
-    upload["op"] == "write" || error("Expected an image upload")
+    upload["op"] == "write" || error("Expected a buffer upload")
+    return upload
+end
+
+function input!(c, device, destination, image; channels=3, xfirst=false)
+    upload = upload_step!(c, device, destination, image)
     height, width = image_size(image, xfirst)
     upload["data"] = merge(upload["data"], (; input=(; width, height, channels, xfirst)))
     return destination

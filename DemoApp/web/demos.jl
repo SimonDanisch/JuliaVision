@@ -1,55 +1,62 @@
 using ColorTypes: Gray, RGB, red, green, blue
-using GeometryBasics: Point2f, Point3f, Rect3f, Sphere, Tesselation, Vec3f, normal_mesh
+using GeometryBasics: Point2f, Point3f, Vec3f
 using FileIO: load
 import KernelAbstractions as KA
 using Hikari, Mantle, NeuralLUTRunner, DepthAnythingRunner, OIDNRunner, UVDocRunner
 using Random: Xoshiro, randn
 
-function sphere!(scene, center, radius, material)
-    return push!(scene, normal_mesh(Tesselation(Sphere(Point3f(center...), Float32(radius)), 20)), material)
-end
+include("hikari_studio.jl")
 
 function hikari(c, device)
-    scene = Hikari.Scene(; backend=device, hw_accel=false)
-    push!(scene, normal_mesh(Rect3f(Vec3f(-12, -12, -0.12), Vec3f(24, 24, 0.12))),
-          Hikari.Glossy(; roughness=0.27, color=(0.23, 0.25, 0.28)))
-    sphere!(scene, (-0.95, -0.25, 0.72), 0.72, Hikari.Diffuse(; color=(0.78, 0.23, 0.10)))
-    sphere!(scene, (0.06, 0.68, 0.82), 0.82, Hikari.Dielectric(; ior=1.45f0, roughness=0.14f0))
-    sphere!(scene, (0.92, -0.48, 0.76), 0.76, Hikari.Glossy(; roughness=0.2, color=(0.42, 0.13, 0.74)))
-    push!(scene, Hikari.PointLight(Point3f(-3, -2, 5), Hikari.RGBSpectrum(55f0, 43f0, 34f0)))
-    push!(scene, Hikari.PointLight(Point3f(1, 3, 3), Hikari.RGBSpectrum(14f0, 34f0, 50f0)))
-    push!(scene, Hikari.PointLight(Point3f(2, -4, 3), Hikari.RGBSpectrum(18f0, 19f0, 24f0)))
-    Hikari.sync!(scene)
-
-    film = Hikari.Film(device, Hikari.Film(Point2f(256, 192)))
-    camera = Hikari.PerspectiveCamera(Point3f(0, -6.2, 2.45), Point3f(0, 0, 0.55), film; fov=36f0)
-    integrator = Hikari.VolPath(; samples=20, max_depth=4)
+    scene = StudioLogo.scene(device)
+    film = Hikari.Film(device, Hikari.Film(Point2f(256, 256)))
+    camera = Hikari.PerspectiveCamera(Point3f(0, -12, 5.5), Point3f(0, 0, 0.9), film;
+                                     up=Vec3f(0, 0, 1), fov=30f0)
+    integrator = Hikari.VolPath(; samples=1, max_depth=24)
+    denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=256)
+    filtered = similar(film.framebuffer)
     try
-        image = nothing
-        samples = 0
-        for batch in (1, 9, 10)
-            Hikari.render!(integrator, scene, film, camera; samples=batch)
-            samples += batch
-            pixels = Hikari.postprocess!(film; exposure=1.25f0, wait=false)
-            image = frame!(c, pixels; channels=4, samples)
+        Hikari.launch_single_ray_guides!(film, scene, camera; has_infinite_lights=false)
+        OIDNRunner.prepare_denoise!(denoiser, filtered, film.framebuffer, film.albedo, film.normal;
+                                   clean_aux=true)
+        function denoised_frame(samples)
+            for _ in 1:samples
+                Hikari.render!(integrator, scene, film, camera; samples=1, finalize_framebuffer=false)
+            end
+            Hikari.finalize_film!(integrator, film)
+            OIDNRunner.denoise!(denoiser, filtered, film.framebuffer, film.albedo, film.normal; clean_aux=true)
+            copyto!(film.framebuffer, filtered)
+            pixels = Hikari.postprocess!(film; wait=false)
+            return frame!(c, pixels; channels=4, samples=Int(film.iteration_index[]))
         end
+        denoised_frame(4)
+        Mantle.waitidle(device)
+        start = length(c.steps)
+        image = denoised_frame(10)
+        push!(c.steps, (; name="repeat", args=(; start, samples=10)))
         return image
     finally
         close(integrator)
+        OIDNRunner.release!(denoiser)
         Hikari.free!(film)
     end
 end
 
-function sample_image(path, height, width)
+function sample_image(path, longest)
     image = load(path)
     h, w = size(image)
-    rows = range(1, h; length=height)
-    cols = range(1, w; length=width)
+    scale = min(1, longest / max(h, w))
+    rows = range(1, h; length=max(1, round(Int, h * scale)))
+    cols = range(1, w; length=max(1, round(Int, w * scale)))
     return RGB{Float32}.(image[round.(Int, rows), round.(Int, cols)])
 end
 
+sample_photo(name, longest=448) =
+    sample_image(joinpath(@__DIR__, "..", "..", "media", "qwenimage", name * ".jpg"), longest)
+
 function neurallut(c, device)
-    sample = sample_image(joinpath(@__DIR__, "..", "..", "media", "qwenimage", "fox.jpg"), 160, 256)
+    sample = sample_photo("fox")
+    PNGFiles.save(joinpath(c.root, "neurallut.png"), sample)
     model = NeuralLUTRunner.neurallut(; backend=device)
     image = KA.allocate(device, RGB{Float32}, size(sample))
     output = similar(image)
@@ -59,18 +66,19 @@ function neurallut(c, device)
 end
 
 function depthanything(c, device)
-    sample = sample_image(joinpath(@__DIR__, "..", "..", "media", "qwenimage", "fox.jpg"), 160, 256)
+    sample = sample_photo("harbor")
+    PNGFiles.save(joinpath(c.root, "depth.png"), sample)
     model = DepthAnythingRunner.depthanything(; backend=device)
     image = KA.allocate(device, RGB{Float32}, size(sample))
     input!(c, device, image, sample)
     depth = DepthAnythingRunner.depthmap!(model, image)
-    values = frame!(c, reshape(depth, size(depth, 1), size(depth, 2)); channels=1)
+    values = frame!(c, reshape(depth, size(depth, 1), size(depth, 2)); channels=1, display=reverse(size(sample)))
     lo, hi = extrema(values)
     return Gray{Float32}.((values .- lo) ./ max(hi - lo, eps(Float32)))
 end
 
 function denoise(c, device)
-    sample = sample_image(joinpath(@__DIR__, "..", "..", "media", "qwenimage", "fox.jpg"), 128, 160)
+    sample = sample_photo("fox", 256)
     rng = Xoshiro(42)
     noisy = map(sample) do px
         values = map((red(px), green(px), blue(px))) do channel
@@ -78,6 +86,7 @@ function denoise(c, device)
         end
         return RGB{Float32}(values...)
     end
+    PNGFiles.save(joinpath(c.root, "oidn.png"), noisy)
     color = Mantle.devicearray(device, noisy)
     albedo = Mantle.devicearray(device, sample)
     normal = Mantle.devicearray(device, fill(RGB{Float32}(0, 0, 1), size(sample)))
@@ -92,11 +101,12 @@ end
 
 function flatten_document(c, device)
     path = joinpath(@__DIR__, "..", "..", "PPDocLayoutRunner", "test", "invoice.png")
-    flat = sample_image(path, 320, 224)
+    flat = sample_image(path, 320)
     height, width = size(flat)
     # Curve the printed lines in the sample while keeping the page edges in view.
     paper = [flat[clamp(y - round(Int, 15 * sinpi(x / width)), 1, height), x]
              for x in 1:width, y in 1:height]
+    PNGFiles.save(joinpath(c.root, "uvdoc.png"), permutedims(paper))
     model = UVDocRunner.uvdoc(; backend=device)
     try
         page = UVDocRunner.pageinput!(model, size(paper))
@@ -110,7 +120,7 @@ function flatten_document(c, device)
     end
 end
 
-const DEMOS = map(DEMO_CATALOG, (hikari, neurallut, depthanything, denoise, flatten_document),
-    (96<<20, 96<<20, 256<<20, 128<<20, 256<<20)) do demo, run, memory
+const DEMOS = map(DEMO_CATALOG[1:end-1], (hikari, neurallut, depthanything, denoise, flatten_document),
+    (256<<20, 96<<20, 256<<20, 128<<20, 256<<20)) do demo, run, memory
     (; demo..., run, memory)
 end

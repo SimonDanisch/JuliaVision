@@ -4,21 +4,30 @@ using Bonito
 const D = Bonito.DOM
 
 const DEMO_CATALOG = (
-    (; id="hikari", title="Hikari", detail="Progressive path tracing", image_input=false),
+    (; id="hikari", title="Hikari", detail="Progressive path tracing with OIDN", image_input=false),
     (; id="neurallut", title="Neural LUT", detail="Image-adaptive color grading", image_input=true),
     (; id="depth", title="Depth Anything V2", detail="Depth from a single image", image_input=true),
     (; id="oidn", title="Open Image Denoise", detail="Recover detail from a noisy image", image_input=false),
     (; id="uvdoc", title="UVDoc", detail="Flatten a curved document", image_input=true),
+    (; id="sam2", title="SAM 2.1", detail="Click an object, then choose a mask", image_input=true),
 )
 
 function card(demo)
     upload = demo.image_input ? D.label("Your image", D.input(; type="file", accept="image/*"), class="upload") : nothing
+    segmentation = demo.id == "sam2"
+    compare = demo.id in ("hikari", "sam2") ? nothing :
+        D.button("Show input"; type="button", hidden=true, Symbol("data-compare") => "")
+    choices = segmentation ? D.label("Mask ", D.select(
+        (D.option(string(i); value=string(i - 1)) for i in 1:3)...;
+        disabled=true, Symbol("data-mask") => "");
+        hidden=true, class="mask-picker") : nothing
     return D.article(
         D.header(D.h2(demo.title), D.p(demo.detail)),
         D.div(D.img(; src=demo.poster, alt="$(demo.title) preview"),
-              D.canvas(; hidden=true, Symbol("aria-label") => "$(demo.title) output"); class="image"),
+              D.canvas(; hidden=true, Symbol("aria-label") => "$(demo.title) output");
+              class=segmentation ? "image segmentation" : "image"),
         D.div(D.button("Start"; type="button", Symbol("data-start") => ""),
-              D.button("Stop"; type="button", Symbol("data-stop") => "", disabled=true), upload; class="controls"),
+              D.button("Stop"; type="button", Symbol("data-stop") => "", disabled=true), upload, compare, choices; class="controls"),
         D.p("Ready"; role="status", class="status");
         class="demo", Symbol("data-manifest") => demo.manifest)
 end

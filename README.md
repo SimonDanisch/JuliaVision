@@ -9,8 +9,9 @@ per model whose job is to have no cold start.
 Every picture below was made by these packages on one Radeon 8060S, and the inputs
 too: Qwen-Image drew them, and the other models took it from there.
 
-The [Bonito WebGPU demos](DemoApp/web/README.md) run Hikari, Neural LUT, Depth
-Anything V2, Open Image Denoise, and UVDoc directly in a browser.
+The [Bonito WebGPU demos](https://simondanisch.github.io/JuliaVision/) run
+Hikari with Open Image Denoise, Neural LUT, Depth Anything V2, UVDoc, and
+interactive SAM 2.1 directly in a browser. See the [demo build guide](DemoApp/web/README.md).
 
 <table>
 <tr>

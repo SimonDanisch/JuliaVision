@@ -16,13 +16,17 @@ p { color: #b6beb3; margin: .4rem 0 0; }
 .demos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; align-items: start; }
 @media (max-width: 48rem) { .demos { grid-template-columns: minmax(0, 1fr); } }
 .demo { background: #191c1b; border: 1px solid #333734; border-radius: 1rem; padding: 1.15rem; }
-.image { margin: 1rem 0; border-radius: .5rem; background: #0c0e0e; aspect-ratio: 4 / 3; overflow: hidden; display: grid; place-items: center; }
-.image img, .image canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+.image { margin: 1rem 0; border-radius: .5rem; background: #0c0e0e; overflow: hidden; display: grid; place-items: center; }
+.image img, .image canvas { display: block; width: 100%; height: auto; max-height: 36rem; object-fit: contain; }
+.segmentation { position: relative; }
+.segmentation canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.point-select { cursor: crosshair; }
+.mask-picker select { font: inherit; color: inherit; background: #191c1b; }
 [hidden] { display: none !important; }
 .controls { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
 .controls button, .upload { font: inherit; font-size: .92rem; border-radius: .4rem; padding: .5rem .9rem; cursor: pointer; }
 button[data-start] { color: #101912; background: #ace6b1; border: 1px solid #ace6b1; font-weight: 670; }
-button[data-stop], .upload { color: #e4e8e0; border: 1px solid #4b554e; background: transparent; }
+button[data-stop], button[data-compare], .upload { color: #e4e8e0; border: 1px solid #4b554e; background: transparent; }
 button:disabled { opacity: .5; cursor: default; }
 .upload { position: relative; overflow: hidden; }
 .upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }

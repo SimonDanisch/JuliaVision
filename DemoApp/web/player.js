@@ -27,15 +27,19 @@ async function loadAsset(path, signal) {
     return response;
 }
 
+function imageFit(bitmap, width, height) {
+    const scale = Math.min(width / bitmap.width, height / bitmap.height);
+    const w = scale * bitmap.width, h = scale * bitmap.height;
+    return [(width - w) / 2, (height - h) / 2, w, h];
+}
+
 function imageBytes(bitmap, { width, height, channels, xfirst }) {
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d", { willReadFrequently: true });
     // Fit the input into the demo's fixed tensor shape without stretching it.
-    const scale = Math.min(width / bitmap.width, height / bitmap.height);
-    const w = scale * bitmap.width, h = scale * bitmap.height;
-    context.drawImage(bitmap, (width - w) / 2, (height - h) / 2, w, h);
+    context.drawImage(bitmap, ...imageFit(bitmap, width, height));
     const rgba = context.getImageData(0, 0, width, height).data;
     const data = new Float32Array(width * height * channels);
     for (let x = 0; x < width; x++) {
@@ -52,6 +56,7 @@ async function materialize(value, signal, bitmap) {
     if (Array.isArray(value)) return Promise.all(value.map(item => materialize(item, signal, bitmap)));
     if (value === null || typeof value !== "object") return value;
     if (value.file && value.encoding) {
+        if (value.prompt) return value;
         if (value.input && bitmap) return imageBytes(bitmap, value.input);
         let response = await loadAsset(value.file, signal);
         if (value.gzip) response = new Response(response.body.pipeThrough(new DecompressionStream("gzip")));
@@ -70,15 +75,20 @@ function float16(bits) {
     return sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
 }
 
-function paint(canvas, bytes, { width, height, channels, bytes_per_channel, xfirst }) {
+function floatValues(bytes, bytesPerChannel) {
+    return bytesPerChannel === 2
+        ? Float32Array.from(new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2), float16)
+        : new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+}
+
+function paint(canvas, bytes, { width, height, channels, bytes_per_channel, xfirst, display }, bitmap) {
     const length = width * height * channels;
     if (bytes?.byteLength !== length * bytes_per_channel) throw new Error("Unexpected output image size");
-    canvas.width = width;
-    canvas.height = height;
-    const values = bytes_per_channel === 2
-        ? Float32Array.from(new Uint16Array(bytes.buffer, bytes.byteOffset, length), float16)
-        : new Float32Array(bytes.buffer, bytes.byteOffset, length);
-    const context = canvas.getContext("2d");
+    const surface = display ? document.createElement("canvas") : canvas;
+    surface.width = width;
+    surface.height = height;
+    const values = floatValues(bytes, bytes_per_channel);
+    const context = surface.getContext("2d");
     const image = context.createImageData(width, height);
     let lo = Infinity, hi = -Infinity;
     if (channels === 1) {
@@ -103,24 +113,99 @@ function paint(canvas, bytes, { width, height, channels, bytes_per_channel, xfir
         }
     }
     context.putImageData(image, 0, 0);
+    if (display) {
+        const [w, h] = display;
+        const [x, y, dw, dh] = bitmap ? imageFit(bitmap, w, h) : [0, 0, w, h];
+        canvas.width = Math.max(1, Math.round(dw));
+        canvas.height = Math.max(1, Math.round(dh));
+        canvas.getContext("2d").drawImage(surface, x * width / w, y * height / h,
+            dw * width / w, dh * height / h, 0, 0, canvas.width, canvas.height);
+    }
     canvas.hidden = false;
 }
 
-function loadSteps(steps, signal, bitmap) {
+function choosePoint(poster, signal) {
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+        function clear() {
+            poster.removeEventListener("click", click);
+            signal.removeEventListener("abort", abort);
+            poster.classList.remove("point-select");
+        }
+        function abort() {
+            clear();
+            reject(signal.reason);
+        }
+        function click(event) {
+            const rect = poster.getBoundingClientRect();
+            const [x, y, w, h] = imageFit(
+                { width: poster.naturalWidth, height: poster.naturalHeight }, rect.width, rect.height);
+            const u = (event.clientX - rect.left - x) / w, v = (event.clientY - rect.top - y) / h;
+            if (u < 0 || v < 0 || u > 1 || v > 1) return;
+            clear();
+            resolve([u, v]);
+        }
+        poster.classList.add("point-select");
+        poster.addEventListener("click", click);
+        signal.addEventListener("abort", abort, { once: true });
+    });
+}
+
+function maskPrompt(point, bitmap, {res, points, width, height}) {
+    const [x, y, w, h] = bitmap ? imageFit(bitmap, width, height) : [0, 0, width, height];
+    const coordinates = new Float32Array(2 * points);
+    coordinates[0] = res * (x + point[0] * w) / width;
+    coordinates[1] = res * (y + point[1] * h) / height;
+    const labels = new Int32Array(points).fill(-1);
+    labels[0] = 1;
+    return { coordinates: new Uint8Array(coordinates.buffer), labels: new Uint8Array(labels.buffer) };
+}
+
+function paintMask(canvas, poster, values, shape, selection, point, bounds) {
+    const { width, height } = shape;
+    const mask = document.createElement("canvas");
+    mask.width = width;
+    mask.height = height;
+    const raw = mask.getContext("2d");
+    const image = raw.createImageData(width, height);
+    const offset = width * height * selection;
+    const tint = [95, 232, 172, 130];
+    for (let i = 0; i < width * height; i++) {
+        if (values[offset + i] <= 0) continue;
+        image.data.set(tint, 4 * i);
+    }
+    raw.putImageData(image, 0, 0);
+    const scale = Math.min(1, 640 / Math.max(poster.naturalWidth, poster.naturalHeight));
+    canvas.width = Math.max(1, Math.round(poster.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(poster.naturalHeight * scale));
+    const context = canvas.getContext("2d");
+    const [x, y, w, h] = bounds;
+    context.drawImage(mask, x * width, y * height, w * width, h * height, 0, 0, canvas.width, canvas.height);
+    context.beginPath();
+    context.arc(point[0] * canvas.width, point[1] * canvas.height, 5, 0, 2 * Math.PI);
+    context.fillStyle = "#fff";
+    context.fill();
+    context.lineWidth = 2;
+    context.strokeStyle = "#10271e";
+    context.stroke();
+    canvas.hidden = false;
+}
+
+function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo) {
     const pending = new Map();
     let next = 0;
     return async index => {
         // Read ahead while keeping uploads and GPU commands in capture order.
         while (next < Math.min(steps.length, index + 8)) {
             const step = steps[next];
-            if (step.name !== "frame") {
+            if (!["frame", "repeat", "prompt", "scores", "masks"].includes(step.name)) {
                 pending.set(next, materialize(step.args, signal, bitmap).then(
                     args => ({ args }), error => ({ error })));
             }
             next++;
         }
         const { args, error } = await pending.get(index);
-        pending.delete(index);
+        if (index < repeatFrom || index >= repeatTo) pending.delete(index);
         if (error) throw error;
         return args;
     };
@@ -133,6 +218,8 @@ async function runDemo(card, signal) {
     const status = card.querySelector("[role=status]");
     const canvas = card.querySelector("canvas");
     const poster = card.querySelector("img");
+    const compare = card.querySelector("[data-compare]");
+    const masks = card.querySelector("[data-mask]");
     const file = card.querySelector("input[type=file]")?.files[0];
     let bitmap, webgpu, id;
     const release = () => {
@@ -143,7 +230,7 @@ async function runDemo(card, signal) {
     signal.addEventListener("abort", release, { once: true });
     try {
         status.textContent = "Loading WebGPU…";
-        const response = await fetch(new URL(card.dataset.manifest, root), { signal });
+        const response = await fetch(new URL(card.dataset.manifest, root), { signal, cache: "no-cache" });
         if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
         const capture = await response.json();
         if (capture.version !== 1) throw new Error("Unsupported demo export version");
@@ -156,20 +243,71 @@ async function runDemo(card, signal) {
         const missing = required.filter(feature => !info.features.includes(feature));
         if (missing.length) throw new Error(`GPU features required by this demo: ${missing.join(", ")}`);
         status.textContent = "Loading shaders and model data…";
-        const loadStep = loadSteps(capture.steps, signal, bitmap);
-        let lastRead, lastSamples;
-        for (const [index, step] of capture.steps.entries()) {
+        const repeatTo = capture.steps.findIndex(step => step.name === "repeat");
+        const repeatFrom = capture.steps[repeatTo]?.args.start ?? 0;
+        const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom, repeatTo);
+        let lastRead, lastSamples, sampleOffset = 0;
+        let point, prompt, maskBounds, scores;
+        if (masks) {
+            await poster.decode();
+            masks.parentElement.hidden = true;
+            canvas.hidden = true;
+        }
+        for (let index = 0; index < capture.steps.length; index++) {
             signal.throwIfAborted();
+            const step = capture.steps[index];
+            if (step.name === "prompt") {
+                status.textContent = "Click the image to select an object.";
+                point = await choosePoint(poster, signal);
+                prompt = maskPrompt(point, bitmap, step.args);
+                const { width, height } = step.args;
+                const [x, y, w, h] = bitmap ? imageFit(bitmap, width, height) : [0, 0, width, height];
+                maskBounds = [x / width, y / height, w / width, h / height];
+                status.textContent = "Finding masks…";
+                continue;
+            }
+            if (step.name === "scores") {
+                scores = floatValues(lastRead, step.args.bytes_per_channel);
+                continue;
+            }
+            if (step.name === "masks") {
+                const values = floatValues(lastRead, step.args.bytes_per_channel);
+                const selectedPoint = point, selectedBounds = maskBounds;
+                const draw = () => paintMask(canvas, poster, values, step.args, Number(masks.value), selectedPoint, selectedBounds);
+                const candidates = scores.subarray(0, step.args.count);
+                masks.value = String(candidates.indexOf(Math.max(...candidates)));
+                masks.onchange = draw;
+                masks.disabled = false;
+                masks.parentElement.hidden = false;
+                draw();
+                await yieldToPage();
+                continue;
+            }
+            if (step.name === "repeat") {
+                if (repeatFrom < 0 || repeatFrom >= index) throw new Error("Invalid capture loop");
+                sampleOffset += step.args.samples;
+                index = repeatFrom - 1;
+                continue;
+            }
             if (step.name === "frame") {
-                paint(canvas, lastRead, step.args);
+                paint(canvas, lastRead, step.args, bitmap);
                 poster.hidden = true;
-                lastSamples = step.args.samples ?? lastSamples;
+                if (compare) {
+                    compare.hidden = false;
+                    compare.textContent = "Show input";
+                }
+                lastSamples = step.args.samples == null ? lastSamples : step.args.samples + sampleOffset;
                 status.textContent = lastSamples === undefined ? "Running…" : `${lastSamples} samples per pixel`;
                 await yieldToPage();
                 continue;
             }
             if (!methods.has(step.name)) throw new Error(`Unsupported GPU command ${step.name}`);
-            const args = await loadStep(index);
+            let args = await loadStep(index);
+            if (step.name === "submit" && prompt) {
+                const [commands, ...rest] = args;
+                args = [commands.map(command => command.data?.prompt
+                    ? {...command, data: prompt[command.data.prompt]} : command), ...rest];
+            }
             signal.throwIfAborted();
             const result = await webgpu[step.name](id, ...args);
             signal.throwIfAborted();
@@ -200,6 +338,32 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
     const start = card.querySelector("[data-start]");
     const stop = card.querySelector("[data-stop]");
     const status = card.querySelector("[role=status]");
+    const poster = card.querySelector("img");
+    const canvas = card.querySelector("canvas");
+    const compare = card.querySelector("[data-compare]");
+    const masks = card.querySelector("[data-mask]");
+    const upload = card.querySelector("input[type=file]");
+    if (upload) {
+        const original = poster.src;
+        let local;
+        upload.addEventListener("change", () => {
+            if (local) URL.revokeObjectURL(local);
+            local = upload.files[0] ? URL.createObjectURL(upload.files[0]) : undefined;
+            poster.src = local ?? original;
+            poster.hidden = false;
+            canvas.hidden = true;
+            if (compare) compare.hidden = true;
+            if (masks) {
+                masks.onchange = null;
+                masks.parentElement.hidden = true;
+            }
+        });
+    }
+    compare?.addEventListener("click", () => {
+        poster.hidden = !poster.hidden;
+        canvas.hidden = !poster.hidden;
+        compare.textContent = poster.hidden ? "Show input" : "Show result";
+    });
     if (!navigator.gpu) {
         start.disabled = true;
         status.textContent = "WebGPU is unavailable in this browser.";
@@ -210,6 +374,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         const controller = new AbortController();
         active = controller;
         for (const button of document.querySelectorAll("[data-start]")) button.disabled = true;
+        if (upload) upload.disabled = true;
         stop.disabled = false;
         try {
             await runDemo(card, controller.signal);
@@ -217,6 +382,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
             status.textContent = controller.signal.aborted ? "Stopped" : error.message;
         } finally {
             active = undefined;
+            if (upload) upload.disabled = false;
             stop.disabled = true;
             for (const button of document.querySelectorAll("[data-start]")) button.disabled = false;
         }

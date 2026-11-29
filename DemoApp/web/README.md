@@ -1,10 +1,11 @@
 # JuliaVision WebGPU demos
 
-The Bonito export runs Hikari, Neural LUT, Depth Anything V2, Open Image
-Denoise, and UVDoc in the browser. Neural LUT, Depth Anything, and UVDoc take a
-sample or a local image. Hikari renders a fixed scene and shows the result at
-1, 10, and 20 samples per pixel. Stop cancels the active run and releases its GPU
-buffers.
+The Bonito export runs the Hikari studio logo scene, Neural LUT, Depth Anything
+V2, Open Image Denoise, UVDoc, and SAM 2.1 in the browser. The image demos show
+the input before processing. Hikari shows an OIDN-filtered frame after four
+samples and updates every ten more samples until Stop. Start SAM 2.1, click the
+image, and choose among three mask proposals. Another click reuses the current
+image embedding.
 
 ## Build and preview
 
@@ -18,8 +19,20 @@ python3 -m http.server --bind 127.0.0.1 --directory /tmp/juliavision-pages 8000
 ```
 
 Open `http://127.0.0.1:8000/` in a WebGPU browser. To export a subset, append any
-of `hikari neurallut depth oidn uvdoc` to the build command. Depth Anything requires
-`shader-f16` and `subgroups` on the visitor's adapter.
+of `hikari neurallut depth oidn uvdoc sam2` to the build command. Depth Anything
+and SAM 2.1 require `shader-f16` and `subgroups` on the visitor's adapter.
+
+SAM 2.1 uses the Tiny checkpoint at 512 pixels. Export it from the JuliaVision
+checkout, then supply the graph directory to the capture build.
+
+```sh
+curl -fL https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt \
+  -o /tmp/sam2.1_hiera_tiny.pt
+uv run tools/export_sam2.py --size tiny --resolution 512 \
+  --checkpoint /tmp/sam2.1_hiera_tiny.pt --out /tmp/sam2-tiny-web
+julia --project=. /path/to/JuliaVision/DemoApp/web/build.jl \
+  --sam2-export /tmp/sam2-tiny-web /tmp/juliavision-pages
+```
 
 Julia loads the usual artifacts and emits all WGSL on the build machine. The
 browser creates pipelines for its own GPU and replays the captured commands.
@@ -46,7 +59,7 @@ GitHub's hosted software adapter lacks the Float16 support used by Depth
 Anything.
 
 ```sh
-capture=juliavision-webgpu-capture-v2.tar.gz
+capture=juliavision-webgpu-capture-v3.tar.gz
 tar -C /tmp/juliavision-pages --exclude='./index.html' --exclude='./bonito' \
   -czf "/tmp/$capture" .
 gh release upload assets-v1 "/tmp/$capture" --repo SimonDanisch/JuliaVision
