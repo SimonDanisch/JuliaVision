@@ -297,8 +297,6 @@ const MODELS = Model[
           end;
           blurb = "Encoder measured at 120.5 ms for a 30 s window. Defaults to whatever " *
                   "Kokoro last said, so the two models chain without a file to find."),
-    Model("FluxKlein", "text → image", :FluxKleinRunner, :prompt_image, nothing, nothing;
-          blurb = "Image generation."),
     Model("Hunyuan3D", "image → 3D mesh", :Hunyuan3DRunner, :image, nothing, nothing;
           blurb = "A mesh from a single picture."),
 ]

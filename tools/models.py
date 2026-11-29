@@ -257,31 +257,6 @@ MODELS = [
 
     # ---- diffusion image editing; see the VRAM table in models-to-port.md ----
     Model(
-        name="fluxklein", package="FluxKleinRunner",
-        uuid="df7e011a-8407-4227-af4d-11f9843eaa40",
-        title="FLUX.2-klein-4B", feature="generative fill / outpaint / instruction edit",
-        license="Apache-2.0",
-        upstream="https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
-        # A diffusers layout, not one checkpoint: fetched with `hf download` into
-        # reference/models rather than through `files` here, because the pipeline
-        # wants the whole tree (transformer/, text_encoder/, vae/, scheduler/).
-        files=[],
-        summary=(
-            "Generative fill behind a SAM 2 mask, outpainting to reframe without "
-            "cropping, replacing a sign, relighting a subject. 4B parameters, 4 steps.\n\n"
-            "**The only edit-capable diffusion model that fits this card at full "
-            "precision.** 7.8 GB of transformer in bf16, against 40.9 GB for "
-            "Qwen-Image-Edit-2511, 34.2 for HiDream-E1-1 and 23.8 for FLUX.1-Kontext. "
-            "Everything else in the category needs 3-4 bit quantisation to fit, which "
-            "means judging the model well below its best.\n\n"
-            "Not a lesser feature set for being small: the card states text-to-image "
-            "and image-to-image multi-reference editing in one unified model."
-        ),
-        inputs="prompt + 0..n reference images -> latent, denoised 4 steps, VAE decoded",
-        newops=["group_norm", "VAE decoder", "sampler loop (host-side)"],
-        note="weights in reference/models/FLUX.2-klein-4B via `hf download`; ~16 GB with the text encoder",
-    ),
-    Model(
         name="hunyuan3d", package="Hunyuan3DRunner",
         uuid="1362f9cf-064b-4ee3-980c-c7d802e94ecc",
         title="Hunyuan3D-2.1 (shape)", feature="image to 3D mesh",

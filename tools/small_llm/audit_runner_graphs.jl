@@ -1,19 +1,14 @@
 using JSON3
 import DNNKernels as AuditDK
 
-const RUNNER_GRAPH_PLACEHOLDERS = ["FluxKleinRunner"]
-
 """Structural ratchet, not inference verification or a proof about every path.
 
-New implemented runners must expose their DNN graph route. A placeholder that
-gets an implementation must leave the explicit placeholder inventory too.
+Each runner exposes its DNN graph route.
 Custom neural paths still require their numerical/semantic GPU regressions.
 """
 function assert_runner_graph_routes(runners)
     for r in runners
-        expected=!(r.name in RUNNER_GRAPH_PLACEHOLDERS)
-        r.has_model_or_semantic_graph==expected || error(
-            "Runner graph route needs inspection: $(r.name); expected implemented=$expected")
+        r.has_model_or_semantic_graph || error("Runner graph route needs inspection: $(r.name)")
     end
     true
 end
@@ -78,7 +73,6 @@ function audit_runner_graphs(;root=normpath(joinpath(@__DIR__,"../..")),output)
         end
     end
     @assert !isempty(graphs)
-    placeholders=RUNNER_GRAPH_PLACEHOLDERS
     neural_exceptions=Dict(
         "BonsaiRunner"=>"Decode and prefill use the shared semantic DNN graph frontend; packed numerical lowerings retained",
         "Trellis2Runner"=>"Flow/transformer and sparse decoder use DNN graphs; typed sparse-gather/product/normalization lowerings retained",
@@ -91,7 +85,7 @@ function audit_runner_graphs(;root=normpath(joinpath(@__DIR__,"../..")),output)
             endswith(file,".jl") && push!(paths,joinpath(dir,file))
         end
         src=join(read.(paths,String),'\n')
-        status=name in placeholders ? "not ported; no inference path" : get(neural_exceptions,name,"Neural network uses DNNKernels Model/Graph")
+        status=get(neural_exceptions,name,"Neural network uses DNNKernels Model/Graph")
         push!(runners,(;name,status,has_model_or_semantic_graph=occursin(r"Model\(|emitgraph!|DNNKernels.Graph|SemanticGraph",src),
             has_direct_dispatch=occursin(r"kilaunch!|dispatch!",src)))
     end
