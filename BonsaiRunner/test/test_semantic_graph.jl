@@ -67,9 +67,11 @@ function test_bonsai_semantic_graph(BR,model;prefill_sizes=(1,3,16),decode_token
                         new_count=M.submissions(dev)-n
                         @test reinterpret(UInt32,old)==reinterpret(UInt32,Array(M.storage(b.logits)))
                         @test oldbest==Array(M.storage(b.best))
-                        # The split is estimated per device: the frontend adds none.
-                        @test new_count<=old_count
-                        push!(counts,(old_count,new_count))
+                        # Submission counts are available only on devices that report them.
+                        if !ismissing(old_count) && !ismissing(new_count)
+                            @test new_count<=old_count
+                            push!(counts,(old_count,new_count))
+                        end
                     end
                 else
                     direct=BR._recordprefill(a,nt;semantic=false)
