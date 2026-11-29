@@ -53,7 +53,7 @@ CKPTS = {
 
 
 class Encoder(torch.nn.Module):
-    """Image -> backbone features, exactly what `set_image` computes and caches.
+    """Image -> backbone features for the decoder.
 
     The ImageNet normalisation SAM 2 keeps in `SAM2Transforms` is folded in here,
     so the graph takes plain 0..1 RGB and the mean/std exist once, in the export,
@@ -63,9 +63,10 @@ class Encoder(torch.nn.Module):
     wants to sample it.
     """
 
-    def __init__(self, model):
+    def __init__(self, model, *, image_predictor=False):
         super().__init__()
         self.model = model
+        self.image_predictor = image_predictor
         self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406])[:, None, None])
         self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225])[:, None, None])
 
@@ -74,7 +75,11 @@ class Encoder(torch.nn.Module):
         # `_prepare_backbone_features` picks the last `num_feature_levels` maps and
         # flattens them; keeping the raw maps instead leaves the reshaping to the
         # caller, where it is a view rather than an op in the graph.
-        return tuple(out["backbone_fpn"]) + tuple(out["vision_pos_enc"])
+        features = tuple(out["backbone_fpn"])
+        if self.image_predictor and self.model.directly_add_no_mem_embed:
+            embedding = features[-1] + self.model.no_mem_embed.reshape(1, -1, 1, 1)
+            features = (*features[:-1], embedding)
+        return features + tuple(out["vision_pos_enc"])
 
 
 class Decoder(torch.nn.Module):
@@ -85,12 +90,8 @@ class Decoder(torch.nn.Module):
     **-1 for "no point here"**. The editor maps a preview click into that space
     with the same matrices it uses for everything else on the canvas.
 
-    N is fixed at export rather than made a dynamic dimension, because SAM
-    already has the concept a variable point count would buy: its prompt encoder
-    replaces every `-1`-labelled point with a learned `not_a_point` embedding, so
-    a graph exported for N points answers correctly for any k <= N by padding the
-    labels. That keeps the shapes static — a decode is 251 ops on a 64x64
-    embedding either way, so the unused slots cost nothing worth a dynamic shape.
+    N is fixed at export. Unused slots contribute learned `not_a_point` tokens
+    to attention. Export one slot for a single click to match the image predictor.
     """
 
     def __init__(self, model):
@@ -160,6 +161,8 @@ def main():
     ap.add_argument("--points", type=int, default=MAXPOINTS,
                     help="point slots the decoder graph is exported for; "
                          "unused slots carry label -1")
+    ap.add_argument("--image-predictor", action="store_true",
+                    help="include the no-memory embedding used by SAM2ImagePredictor")
     ap.add_argument("--precision", default="autocast", choices=["autocast", "fp32"],
                     help="encoder precision; autocast is what SAM 2 itself runs under "
                          "and what puts its matmuls on fp16 tensor cores")
@@ -182,7 +185,8 @@ def main():
 
     # `.to(dev)` on the wrappers, not just the model: `Encoder` registers the
     # normalisation buffers itself, and they are created wherever the wrapper is.
-    enc, dec = Encoder(model).to(dev).eval(), Decoder(model).to(dev).eval()
+    enc = Encoder(model, image_predictor=args.image_predictor).to(dev).eval()
+    dec = Decoder(model).to(dev).eval()
 
     with torch.no_grad(), EG.precision_ctx(args.precision):
         feats = enc(image)

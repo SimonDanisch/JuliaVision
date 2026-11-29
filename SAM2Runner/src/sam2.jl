@@ -248,9 +248,9 @@ top-left, which is what a click on the preview gives after the canvas matrices
 have had their say. `labels` are `true` for foreground and `false` for
 background.
 
-Unused slots are filled with label -1, SAM's "not a point": the prompt encoder
-substitutes a learned embedding for those, so a graph exported for 16 points
-answers a one-point question correctly.
+Unused slots are filled with label -1. The prompt encoder emits learned
+embeddings for those slots, which still participate in decoder attention.
+An export with one prompt slot matches a single-point image prediction.
 """
 function prompt(s::SAM2, points, labels)
     k = length(points)

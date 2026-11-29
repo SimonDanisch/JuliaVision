@@ -1,7 +1,7 @@
 import DNNKernels, GPUFiltering, SAM2Runner
 
 function sam2(c, device, export_dir)
-    res, points = 512, 16
+    res, points = 512, 1
     graphs = Dict(name => DNNKernels.loadgraph(joinpath(export_dir, name * ".json"))
                   for name in ("sam2_encoder", "sam2_decoder"))
     weights = DNNKernels.readsafetensors(joinpath(export_dir, "weights.safetensors"))

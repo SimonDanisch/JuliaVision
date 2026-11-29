@@ -28,7 +28,7 @@ checkout, then supply the graph directory to the capture build.
 ```sh
 curl -fL https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt \
   -o /tmp/sam2.1_hiera_tiny.pt
-uv run tools/export_sam2.py --size tiny --resolution 512 \
+uv run tools/export_sam2.py --size tiny --resolution 512 --points 1 --image-predictor \
   --checkpoint /tmp/sam2.1_hiera_tiny.pt --out /tmp/sam2-tiny-web
 julia --project=. /path/to/JuliaVision/DemoApp/web/build.jl \
   --sam2-export /tmp/sam2-tiny-web /tmp/juliavision-pages
