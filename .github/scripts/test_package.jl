@@ -16,5 +16,11 @@ for name in get(TEST_ARTIFACTS, package, String[])
     ensure_artifact_installed(name, joinpath(package, "Artifacts.toml"))
 end
 
-test_args = package == "DNNKernels" ? ["--skip-model-coverage"] : ["--software-gpu"]
-Pkg.test(package; julia_args=`--threads=2`, test_args)
+# Keep the monorepo's relative package sources anchored to its root project.
+# Pkg.test's generated sandbox resolves a runner's sibling paths from the root.
+empty!(ARGS)
+push!(ARGS, package == "DNNKernels" ? "--skip-model-coverage" : "--software-gpu")
+suite = abspath(package, "test", "runtests.jl")
+cd(dirname(suite)) do
+    include(suite)
+end
