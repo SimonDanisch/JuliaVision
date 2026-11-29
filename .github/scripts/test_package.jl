@@ -12,6 +12,12 @@ const TEST_ARTIFACTS = Dict(
 
 package = only(ARGS)
 Pkg.instantiate(; allow_autoprecomp=false)
+using Lavapipe_jll
+
+# Use the bundled driver before any package can initialize Vulkan.
+ENV["VK_DRIVER_FILES"] = Lavapipe_jll.lvp_icd
+println("Lavapipe_jll ", pkgversion(Lavapipe_jll), " ICD ", ENV["VK_DRIVER_FILES"])
+
 for name in get(TEST_ARTIFACTS, package, String[])
     ensure_artifact_installed(name, joinpath(package, "Artifacts.toml"))
 end

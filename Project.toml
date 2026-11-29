@@ -49,6 +49,7 @@ Trellis2Runner = "132bbc23-6b1f-4c4d-8a8f-ddd903457cf1"
 WhisperRunner = "6f1a5d52-5102-48dc-988e-ecb6f8c89f5e"
 
 [compat]
+Lavapipe_jll = ">= 26.2.5"
 Raycore = "0.3"
 Vulkan = "0.7"
 VulkanCore = "2"

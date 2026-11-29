@@ -63,14 +63,10 @@ jobs:
           restore-keys: |
             julia-lavapipe-${{ runner.arch }}-${{ steps.julia.outputs.julia-version }}-${{ hashFiles('**/Project.toml') }}-
             julia-lavapipe-${{ runner.arch }}-${{ steps.julia.outputs.julia-version }}-
-      - name: Install Mesa Lavapipe and Xvfb
+      - name: Install the Vulkan loader and Xvfb
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers vulkan-tools xauth xvfb
-          lavapipe_icd=$(dpkg -L mesa-vulkan-drivers | awk '/\/lvp_icd(\.[^/]+)?\.json$/')
-          test -f "$lavapipe_icd"
-          VK_DRIVER_FILES="$lavapipe_icd" vulkaninfo --summary | grep DRIVER_ID_MESA_LLVMPIPE
-          printf 'VK_DRIVER_FILES=%s\n' "$lavapipe_icd" >> "$GITHUB_ENV"
+          sudo apt-get install -y libvulkan1 xauth xvfb
       - name: Run package tests
         env:
           JULIAVISION_TEST_PACKAGE: ${{ matrix.package }}
