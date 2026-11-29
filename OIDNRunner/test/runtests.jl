@@ -43,7 +43,7 @@ end
     ref = DNNKernels.readsafetensors(joinpath(exports, "pipeline-reference.safetensors"))
     color = ref["color"][:, :, :, 1]; albedo = ref["albedo"][:, :, :, 1]; normal = ref["normal"][:, :, :, 1]
     rgb(a) = [OIDNRunner.RGB{Float32}(a[x, y, 1], a[x, y, 2], a[x, y, 3]) for x in axes(a, 1), y in axes(a, 2)]
-    d = OIDNDenoiser()
+    d = OIDNDenoiser(; precision = Float32)
     try
         @test denoise(d, rgb(color); albedo = rgb(albedo), normal = rgb(normal)) == denoise(d, color; albedo, normal)
     finally
