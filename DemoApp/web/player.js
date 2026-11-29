@@ -34,13 +34,12 @@ function imageFit(bitmap, width, height) {
     return [(width - w) / 2, (height - h) / 2, w, h];
 }
 
-function imageBytes(bitmap, { width, height, channels, xfirst }) {
+function imageBytes(bitmap, { width, height, channels, xfirst }, inputRect) {
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d", { willReadFrequently: true });
-    // Fit the input into the demo's fixed tensor shape without stretching it.
-    context.drawImage(bitmap, ...imageFit(bitmap, width, height));
+    context.drawImage(bitmap, ...inputRect(bitmap, width, height));
     const rgba = context.getImageData(0, 0, width, height).data;
     const data = new Float32Array(width * height * channels);
     for (let x = 0; x < width; x++) {
@@ -53,18 +52,18 @@ function imageBytes(bitmap, { width, height, channels, xfirst }) {
     return new Uint8Array(data.buffer);
 }
 
-async function materialize(value, signal, bitmap) {
-    if (Array.isArray(value)) return Promise.all(value.map(item => materialize(item, signal, bitmap)));
+async function materialize(value, signal, bitmap, inputRect) {
+    if (Array.isArray(value)) return Promise.all(value.map(item => materialize(item, signal, bitmap, inputRect)));
     if (value === null || typeof value !== "object") return value;
     if (value.file && value.encoding) {
         if (value.prompt) return value;
-        if (value.input && bitmap) return imageBytes(bitmap, value.input);
+        if (value.input && bitmap) return imageBytes(bitmap, value.input, inputRect);
         let response = await loadAsset(value.file, signal);
         if (value.gzip) response = new Response(response.body.pipeThrough(new DecompressionStream("gzip")));
         return value.encoding === "wgsl" ? response.text() : new Uint8Array(await response.arrayBuffer());
     }
     return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, item]) =>
-        [key, await materialize(item, signal, bitmap)])));
+        [key, await materialize(item, signal, bitmap, inputRect)])));
 }
 
 function float16(bits) {
@@ -152,36 +151,44 @@ function choosePoint(poster, signal) {
     });
 }
 
-function maskPrompt(point, bitmap, {res, points, width, height}) {
-    const [x, y, w, h] = bitmap ? imageFit(bitmap, width, height) : [0, 0, width, height];
+function maskPrompt(point, {res, points}) {
     const coordinates = new Float32Array(2 * points);
-    coordinates[0] = res * (x + point[0] * w) / width;
-    coordinates[1] = res * (y + point[1] * h) / height;
+    coordinates[0] = res * point[0];
+    coordinates[1] = res * point[1];
     const labels = new Int32Array(points).fill(-1);
     labels[0] = 1;
     return { coordinates: new Uint8Array(coordinates.buffer), labels: new Uint8Array(labels.buffer) };
 }
 
-function paintMask(canvas, poster, values, shape, selection, point, bounds) {
+function paintMask(canvas, poster, values, shape, selection, point) {
     const { width, height } = shape;
-    const mask = document.createElement("canvas");
-    mask.width = width;
-    mask.height = height;
-    const raw = mask.getContext("2d");
-    const image = raw.createImageData(width, height);
-    const offset = width * height * selection;
-    const tint = [95, 232, 172, 130];
-    for (let i = 0; i < width * height; i++) {
-        if (values[offset + i] <= 0) continue;
-        image.data.set(tint, 4 * i);
-    }
-    raw.putImageData(image, 0, 0);
     const scale = Math.min(1, 640 / Math.max(poster.naturalWidth, poster.naturalHeight));
     canvas.width = Math.max(1, Math.round(poster.naturalWidth * scale));
     canvas.height = Math.max(1, Math.round(poster.naturalHeight * scale));
     const context = canvas.getContext("2d");
-    const [x, y, w, h] = bounds;
-    context.drawImage(mask, x * width, y * height, w * width, h * height, 0, 0, canvas.width, canvas.height);
+    const image = context.createImageData(canvas.width, canvas.height);
+    const offset = width * height * selection;
+    const tint = [95, 232, 172, 130];
+    // Match SAM 2 postprocessing: bilinear interpolation of logits at pixel
+    // centers (align_corners=false), followed by the zero threshold.
+    const position = (i, size, display) => Math.max(0, Math.min(size - 1, (i + 0.5) * size / display - 0.5));
+    const columns = Array.from({ length: canvas.width }, (_, x) => {
+        const u = position(x, width, canvas.width), left = Math.floor(u);
+        return [left, Math.min(left + 1, width - 1), u - left];
+    });
+    for (let y = 0; y < canvas.height; y++) {
+        const v = position(y, height, canvas.height), row = Math.floor(v);
+        const top = offset + row * width;
+        const bottom = offset + Math.min(row + 1, height - 1) * width;
+        const dy = v - row;
+        for (let x = 0; x < canvas.width; x++) {
+            const [left, right, dx] = columns[x];
+            const a = values[top + left] * (1 - dx) + values[top + right] * dx;
+            const b = values[bottom + left] * (1 - dx) + values[bottom + right] * dx;
+            if (a * (1 - dy) + b * dy > 0) image.data.set(tint, 4 * (y * canvas.width + x));
+        }
+    }
+    context.putImageData(image, 0, 0);
     context.beginPath();
     context.arc(point[0] * canvas.width, point[1] * canvas.height, 5, 0, 2 * Math.PI);
     context.fillStyle = "#fff";
@@ -192,7 +199,7 @@ function paintMask(canvas, poster, values, shape, selection, point, bounds) {
     canvas.hidden = false;
 }
 
-function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo) {
+function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo, inputRect) {
     const pending = new Map();
     let next = 0;
     return async index => {
@@ -200,7 +207,7 @@ function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo) {
         while (next < Math.min(steps.length, index + 8)) {
             const step = steps[next];
             if (methods.has(step.name)) {
-                pending.set(next, materialize(step.args, signal, bitmap).then(
+                pending.set(next, materialize(step.args, signal, bitmap, inputRect).then(
                     args => ({ args }), error => ({ error })));
             }
             next++;
@@ -420,9 +427,12 @@ async function runDemo(card, stopSignal, retry = false) {
         const repeatTo = capture.steps.findIndex(step => step.name === "repeat");
         const cameraConfig = capture.steps.find(step => step.name === "camera")?.args;
         const repeatFrom = cameraConfig?.reset ?? capture.steps[repeatTo]?.args.start ?? 0;
-        const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom, cameraConfig?.last ?? repeatTo);
+        // SAM 2's image predictor resizes to a square. Its normalized clicks
+        // and mask output cover the entire source image, even for wide uploads.
+        const inputRect = masks ? (_, width, height) => [0, 0, width, height] : imageFit;
+        const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom, cameraConfig?.last ?? repeatTo, inputRect);
         let lastRead, lastSamples, sampleOffset = 0;
-        let point, prompt, maskBounds, scores;
+        let point, prompt, scores;
         let queued = 0;
         async function execute(step, args) {
             if (!methods.has(step.name)) throw new Error(`Unsupported GPU command ${step.name}`);
@@ -463,10 +473,7 @@ async function runDemo(card, stopSignal, retry = false) {
                 phase = "waiting for a click";
                 status.textContent = "Click the image to select an object.";
                 point = await choosePoint(poster, signal);
-                prompt = maskPrompt(point, bitmap, step.args);
-                const { width, height } = step.args;
-                const [x, y, w, h] = bitmap ? imageFit(bitmap, width, height) : [0, 0, width, height];
-                maskBounds = [x / width, y / height, w / width, h / height];
+                prompt = maskPrompt(point, step.args);
                 status.textContent = "Finding masks…";
                 continue;
             }
@@ -476,8 +483,8 @@ async function runDemo(card, stopSignal, retry = false) {
             }
             if (step.name === "masks") {
                 const values = floatValues(lastRead, step.args.bytes_per_channel);
-                const selectedPoint = point, selectedBounds = maskBounds;
-                const draw = () => paintMask(canvas, poster, values, step.args, Number(masks.value), selectedPoint, selectedBounds);
+                const selectedPoint = point;
+                const draw = () => paintMask(canvas, poster, values, step.args, Number(masks.value), selectedPoint);
                 const candidates = scores.subarray(0, step.args.count);
                 masks.value = String(candidates.indexOf(Math.max(...candidates)));
                 masks.onchange = draw;

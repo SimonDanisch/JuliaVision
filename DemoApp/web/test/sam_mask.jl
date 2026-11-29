@@ -30,6 +30,14 @@ function smoke_sam_mask(url)
                 await wait(() => waiting() && !canvas.hidden);
                 const {width, height} = canvas;
                 const rgba = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+                for (let i = 0; i < width * height; i++) {
+                    const alpha = rgba[4*i+3];
+                    if (alpha === 0 || alpha === 130) continue;
+                    // Exclude the antialiased click marker and event coordinate rounding.
+                    if (Math.hypot(i % width - x*width, Math.floor(i/width) - y*height) > 12) {
+                        throw new Error('The mask should be thresholded at canvas resolution');
+                    }
+                }
                 const mask = Uint8Array.from({length: width*height}, (_, i) =>
                     rgba[4*i+3] >= 96 && rgba[4*i+3] <= 130);
                 const foreground = mask.reduce((sum, pixel) => sum + pixel, 0);
