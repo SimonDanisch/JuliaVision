@@ -10,9 +10,13 @@ permissions:
 
 jobs:
   lavapipe:
-    name: Lavapipe
+    name: Lavapipe (${{ matrix.package }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [DNNKernels, GPUFiltering]
     env:
       JULIA_PKG_PRECOMPILE_AUTO: '0'
     steps:
@@ -25,17 +29,17 @@ jobs:
       - name: Install Mesa Lavapipe and Xvfb
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers xauth xvfb
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers vulkan-tools xauth xvfb
           lavapipe_icd=$(dpkg -L mesa-vulkan-drivers | awk '/\/lvp_icd(\.[^/]+)?\.json$/')
           test -f "$lavapipe_icd"
+          VK_DRIVER_FILES="$lavapipe_icd" vulkaninfo --summary | grep DRIVER_ID_MESA_LLVMPIPE
           printf 'VK_DRIVER_FILES=%s\n' "$lavapipe_icd" >> "$GITHUB_ENV"
       - name: Instantiate the repository
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate(; allow_autoprecomp=false)'
-      - name: Run DNNKernels and GPUFiltering tests
+      - name: Run package tests
+        env:
+          JULIAVISION_TEST_PACKAGE: ${{ matrix.package }}
         run: |
           xvfb-run -a julia --startup-file=no --project=. --threads=2 -e '
-            using Mantle, Pkg
-            device = only(Mantle.devices())
-            @assert device.kind == :cpu && occursin("lavapipe", device.driver) "Expected Lavapipe"
-            println("Testing on ", device.name, " (", device.driver, ")")
-            Pkg.test(["DNNKernels", "GPUFiltering"]; julia_args=`--threads=2`)'
+            using Pkg
+            Pkg.test(ENV["JULIAVISION_TEST_PACKAGE"]; julia_args=`--threads=2`)'
