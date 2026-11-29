@@ -121,6 +121,6 @@ function flatten_document(c, device)
 end
 
 const DEMOS = map(DEMO_CATALOG[1:end-1], (hikari, neurallut, depthanything, denoise, flatten_document),
-    (256<<20, 96<<20, 256<<20, 128<<20, 256<<20)) do demo, run, memory
+    (176<<20, 32<<20, 224<<20, 96<<20, 128<<20)) do demo, run, memory
     (; demo..., run, memory)
 end

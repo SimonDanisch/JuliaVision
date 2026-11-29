@@ -32,17 +32,19 @@ function card(demo)
         class="demo", Symbol("data-manifest") => demo.manifest)
 end
 
-function page(demos)
+function page(demos, executor_file)
     return Bonito.App(; title="JuliaVision · WebGPU demos") do session
         script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
         style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
+        executor = Bonito.url(session, Bonito.Asset(executor_file))
         return D.main(
             D.link(; rel="stylesheet", href=style),
             D.nav(D.a("JuliaVision on GitHub"; href="https://github.com/SimonDanisch/JuliaVision")),
             D.header(D.h1("JuliaVision on WebGPU"),
                      D.p("Run Julia’s image models and path tracer on your device.")),
             D.section(map(card, demos)...; class="demos", Symbol("aria-label") => "WebGPU demos"),
-            D.script(""; type="module", src=script))
+            D.script(""; type="module", src=script);
+            Symbol("data-executor") => executor)
     end
 end
 
@@ -51,7 +53,8 @@ function export_page(output; selected=map(d -> d.id, DEMO_CATALOG))
     isempty(selected) && throw(ArgumentError("Select at least one demo"))
     all(id -> any(d -> d.id == id, DEMO_CATALOG), selected) ||
         throw(ArgumentError("Unknown demo name"))
-    isfile(joinpath(root, "mantle-executor.js")) || error("Missing Mantle WebGPU executor")
+    executor_file = joinpath(root, "mantle-executor.js")
+    isfile(executor_file) || error("Missing Mantle WebGPU executor")
     isdir(joinpath(root, "store")) || error("Missing WebGPU capture store")
     demos = map(filter(d -> d.id in selected, DEMO_CATALOG)) do demo
         poster, manifest = demo.id * ".png", demo.id * ".json"
@@ -60,7 +63,7 @@ function export_page(output; selected=map(d -> d.id, DEMO_CATALOG))
         end
         return (; demo..., poster, manifest)
     end
-    Bonito.export_static(joinpath(root, "index.html"), page(demos);
+    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file);
         asset_server=Bonito.AssetFolder(root, root))
     return root
 end

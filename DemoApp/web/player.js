@@ -9,7 +9,8 @@ let executorPromise;
 let cachePromise;
 
 function executor() {
-    executorPromise ??= import(new URL("mantle-executor.js", root).href);
+    const { executor } = document.querySelector("[data-executor]").dataset;
+    executorPromise ??= import(new URL(executor, root).href);
     return executorPromise;
 }
 
@@ -214,22 +215,29 @@ function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo) {
 let active;
 const yieldToPage = () => new Promise(resolve => setTimeout(resolve, 0));
 
-async function runDemo(card, signal) {
+class WebGPUDeviceLost extends Error {}
+
+async function runDemo(card, stopSignal, retry = false) {
     const status = card.querySelector("[role=status]");
     const canvas = card.querySelector("canvas");
     const poster = card.querySelector("img");
     const compare = card.querySelector("[data-compare]");
     const masks = card.querySelector("[data-mask]");
     const file = card.querySelector("input[type=file]")?.files[0];
-    let bitmap, webgpu, id;
+    const lost = new AbortController();
+    const signal = AbortSignal.any([stopSignal, lost.signal]);
+    let bitmap, webgpu, id, unwatchDevice;
+    let phase = "opening the device";
     const release = () => {
         if (id === undefined) return;
-        webgpu.close(id, !signal.aborted);
+        const closing = id;
         id = undefined;
+        unwatchDevice?.();
+        webgpu.close(closing, !signal.aborted);
     };
-    signal.addEventListener("abort", release, { once: true });
+    stopSignal.addEventListener("abort", release, { once: true });
     try {
-        status.textContent = "Loading WebGPU…";
+        status.textContent = retry ? "WebGPU device lost. Restarting…" : "Loading WebGPU…";
         const response = await fetch(new URL(card.dataset.manifest, root), { signal, cache: "no-cache" });
         if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
         const capture = await response.json();
@@ -240,6 +248,11 @@ async function runDemo(card, signal) {
         const required = capture.features;
         const info = await webgpu.open(undefined, required, 1);
         id = info.id;
+        unwatchDevice = webgpu.watchDeviceLoss(id, details => {
+            const message = details.message ? ` ${details.message}` : "";
+            lost.abort(new WebGPUDeviceLost(`WebGPU device lost during ${phase}.${message}`));
+        });
+        signal.throwIfAborted();
         const missing = required.filter(feature => !info.features.includes(feature));
         if (missing.length) throw new Error(`GPU features required by this demo: ${missing.join(", ")}`);
         status.textContent = "Loading shaders and model data…";
@@ -248,6 +261,7 @@ async function runDemo(card, signal) {
         const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom, repeatTo);
         let lastRead, lastSamples, sampleOffset = 0;
         let point, prompt, maskBounds, scores;
+        let queued = 0;
         if (masks) {
             await poster.decode();
             masks.parentElement.hidden = true;
@@ -257,6 +271,7 @@ async function runDemo(card, signal) {
             signal.throwIfAborted();
             const step = capture.steps[index];
             if (step.name === "prompt") {
+                phase = "waiting for a click";
                 status.textContent = "Click the image to select an object.";
                 point = await choosePoint(poster, signal);
                 prompt = maskPrompt(point, bitmap, step.args);
@@ -309,6 +324,7 @@ async function runDemo(card, signal) {
                     ? {...command, data: prompt[command.data.prompt]} : command), ...rest];
             }
             signal.throwIfAborted();
+            phase = step.name;
             const result = await webgpu[step.name](id, ...args);
             signal.throwIfAborted();
             if (step.name === "readBuffer" || step.name === "readMapped") {
@@ -316,6 +332,13 @@ async function runDemo(card, signal) {
                 lastRead = result.bytes ?? result;
             }
             if (step.name === "finish" && result) throw new Error("A GPU kernel reported an error");
+            if (["finish", "readBuffer", "readMapped"].includes(step.name)) queued = 0;
+            if (["submit", "replay"].includes(step.name) && ++queued === 8) {
+                // GPU work and staging allocations can accumulate while the host
+                // replays commands much faster than a small GPU can finish them.
+                if (await webgpu.finish(id)) throw new Error("A GPU kernel reported an error");
+                queued = 0;
+            }
             if (step.name === "createPipeline" || step.name === "createComputePipelines" || step.name === "createRenderPipeline") {
                 for (const reply of Array.isArray(result) ? result : [result]) {
                     if (!reply.ok) throw new Error(reply.messages?.map(m => m.message).join("\n") || "Could not build a WebGPU pipeline");
@@ -324,11 +347,22 @@ async function runDemo(card, signal) {
             if (index % 16 === 15) await yieldToPage();
         }
         signal.throwIfAborted();
+        phase = "finishing GPU work";
         if (await webgpu.finish(id)) throw new Error("A GPU kernel reported an error");
         signal.throwIfAborted();
         status.textContent = lastSamples === undefined ? "Complete" : `Complete · ${lastSamples} samples per pixel`;
+    } catch (error) {
+        // Some implementations reject the readback just before resolving
+        // device.lost. Let the loss notification supply its own message.
+        if (error.name === "AbortError" && !signal.aborted) await yieldToPage();
+        signal.throwIfAborted();
+        if (/\bdevice\]? (?:is |was )?lost\b/i.test(error.message)) {
+            lost.abort(new WebGPUDeviceLost(`WebGPU device lost during ${phase}. ${error.message}`));
+            signal.throwIfAborted();
+        }
+        throw error;
     } finally {
-        signal.removeEventListener("abort", release);
+        stopSignal.removeEventListener("abort", release);
         bitmap?.close();
         release();
     }
@@ -377,7 +411,12 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         if (upload) upload.disabled = true;
         stop.disabled = false;
         try {
-            await runDemo(card, controller.signal);
+            try {
+                await runDemo(card, controller.signal);
+            } catch (error) {
+                if (!(error instanceof WebGPUDeviceLost) || controller.signal.aborted) throw error;
+                await runDemo(card, controller.signal, true);
+            }
         } catch (error) {
             status.textContent = controller.signal.aborted ? "Stopped" : error.message;
         } finally {

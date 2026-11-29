@@ -29,7 +29,7 @@ function build(output; selected=nothing, sam2_export=nothing)
     root = abspath(output)
     specs = DEMOS
     if sam2_export !== nothing
-        sam2_spec = (; last(DEMO_CATALOG)..., run=(c, d) -> sam2(c, d, sam2_export), memory=384<<20)
+        sam2_spec = (; last(DEMO_CATALOG)..., run=(c, d) -> sam2(c, d, sam2_export), memory=336<<20)
         specs = (DEMOS..., sam2_spec)
     end
     selected === nothing && (selected = map(d -> d.id, specs))
