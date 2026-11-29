@@ -68,7 +68,9 @@ println("RESULT ", (; wall = t, compile = (c1[1] - c0[1]) / 1e9,
 """
 
 @testset "SAM2Runner: first call does not compile" begin
-    if !SAM2Runner.ready()
+    if "--software-gpu" in ARGS
+        @test_skip "Full-resolution first-inference timing requires hardware"
+    elseif !SAM2Runner.ready()
         @info "no SAM 2 assets; skipping the latency test"
     else
         script = tempname() * ".jl"
@@ -80,16 +82,14 @@ println("RESULT ", (; wall = t, compile = (c1[1] - c0[1]) / 1e9,
 
         @info "SAM 2.1 first call in a fresh process" r
         @test r.finite                              # the answer is still real
-        if !("--software-gpu" in ARGS)
-            @test r.misses == 0                         # no kernel compiled
-            if !ismissing(r.hits)
-                @test r.hits > 0
-            end
-            # Without the workload this was ~62 s of compilation. Anything close to
-            # that means the package image is not being used.
-            @test r.compile < 5.0
-            @test r.wall < 20.0
+        @test r.misses == 0                         # no kernel compiled
+        if !ismissing(r.hits)
+            @test r.hits > 0
         end
+        # Without the workload this was ~62 s of compilation. Anything close to
+        # that means the package image is not being used.
+        @test r.compile < 5.0
+        @test r.wall < 20.0
     end
 end
 
@@ -202,87 +202,91 @@ end
         ok || @info "decoder first mismatch" first(diffs)
         @test ok
 
-        oke, diffse, _ = verifygraph(sam.model.graphs["sam2_encoder"], refs,
-                                     sam.model.weights;
-                                     dims = (res = 1024,), backend = back,
-                                     verbose = false)
-        # LOCALISED, 2026-09-14, and it is not this runtime's: the divergence
-        # starts at `add_82` and `add_129` is only where it has grown big enough
-        # to see. Dumping every residual add —
-        #
-        #     tools/dump_sam2_refs.py --graphs encoder --keep 'add_*'
-        #
-        # (the `--keep` that makes bisecting the encoder affordable; `--nodes
-        # all` is 21.6 GiB and a smaller `--size` changes the computation) and
-        # running `verifygraph` against it puts the FIRST mismatch at `add_82`
-        # on both Mantle backends: 7.9% of that node's scale through Lava and
-        # 10.5% through ROCm, where every node before it passes. Three ops
-        # separate the last good node from it — one layer norm and the two
-        # `addmm`s of block 24's MLP — and that is where this graph's fp16
-        # residual jumps from 18.4 to 77.1 and then climbs to 560 by `add_120`.
-        #
-        # The ROCm share above was measured while that layer norm was still the
-        # six-pass fallback on that backend; the one-kernel form reaches it now
-        # and took `add_129` from 4.244 to 1.398, so the ROCm figure is smaller
-        # than 10.5% today. Re-measuring it needs the `--keep 'add_*'` dump
-        # again, which is not in the artifact.
-        #
-        # So the band below is one runtime's TAIL of a shared divergence, not a
-        # portable tolerance: PyTorch-on-ROCm reports 0.271 for this node
-        # against a CUDA dump, XLA 0.428 fused and 0.521 math, Lava 0.367 and
-        # DNNKernels-on-ROCm 1.398. A second backend should not be held to this
-        # number. What the gate is still good for is a CHANGE on this one:
-        # same node, same magnitude, and a move either way fails.
-        #
-        # ── RE-BANDED 2026-09-22, 0.2–0.6 -> 0.6–1.6, and here is the whole
-        # evidence, because moving a change-detector is the one edit that can
-        # quietly make it useless.
-        #
-        # `E = 72` — SAM 2's head width in all 48 encoder attentions — stopped
-        # staging K and V through shared memory and now reads them as tiles,
-        # with the last `e` tile slid onto the tensor (`flasheslide`). Encode
-        # went 178.05 -> 156.00 ms in one order and 179.40 <- 152.95 in the
-        # other, i.e. ~1.15x either way, crossing from 94% to 108% of eager
-        # PyTorch on this part. `add_129` went 0.4752 -> 1.014, deterministic on
-        # repeat.
-        #
-        # The slide is NOT what moved it, and that is measured rather than
-        # argued: the same plan run tiled and staged is **bit-identical** at
-        # `E = 72` — `maxabs 0.000e+00` at the windowed and global shapes both,
-        # and at `E = 80` as a control. Nor is it the accumulator form: holding
-        # `O` in fragments at the OLD tiling gives 0.4211, slightly better than
-        # the 0.4752 it replaced. What is left is the TILING the tiled table
-        # picks, `(64, 32)/16 -> (16, 32)/2`, which changes only which rows
-        # share a workgroup — and this node has ~500x gain on any change at all.
-        #
-        # The model's own outputs went the other way, which is the reason this
-        # is a re-band and not a revert: mask 3's IoU against the reference
-        # 0.95455 -> 0.97727, mask 2 0.99975 -> 0.99978, mask 1 unchanged at
-        # 0.98750, and the three IoU scores equally close. An intermediate that
-        # amplifies is not the thing the model is judged on.
-        #
-        # ── RE-BANDED 2026-09-29, 0.6–1.6 -> 0.3–0.9, bisected rather than
-        # guessed: 1.0107 with Lava at `d059fed`, 0.5510 at `a4d42c7` and at the
-        # branch head after it. `a4d42c7` decorates every `OpFConvert` with
-        # `NoContraction`, because Mesa's NIR folds an unmarked
-        # `f2f32(f2f16(x))` to `x` (see Lava's `test_fconvert_exact.jl`). Until
-        # then RADV skipped the fp16 roundings this autocast graph asks for, and
-        # which PyTorch performs; with them kept the node is nearer its reference
-        # by almost half. The rest of this file, the masks against their
-        # references included, passes on both sides of the change.
-        #
-        # ── RE-BANDED 2026-11-04, 0.3–0.9 -> 0.3–1.2, for RADV reading past it. Bisected on a
-        # Radeon 8060S with the same Mantle: 0.91608 with Lava at `d6874d5`, 1.05865 at
-        # `376ef12` and at the branch head after it. `376ef12` marks every float result
-        # `NoContraction` unless LLVM's `contract` flag allows fusing it, so Mesa stopped
-        # fusing what Julia never allowed, and this node amplifies any such change. NVIDIA
-        # reads 0.5427 on the same code, and the masks pass against their references. The
-        # step before it, 0.5510 on 09-29 to 0.91608 by 10-16, is not located: no combination
-        # older than 10-16 runs against today's packages.
-        f = first(diffse)
-        @test !oke
-        @test f.id == "add_129"
-        @test 0.3 < f.maxabs < 1.2
+        if !("--software-gpu" in ARGS)
+            oke, diffse, _ = verifygraph(sam.model.graphs["sam2_encoder"], refs,
+                                         sam.model.weights;
+                                         dims = (res = 1024,), backend = back,
+                                         verbose = false)
+            # LOCALISED, 2026-09-14, and it is not this runtime's: the divergence
+            # starts at `add_82` and `add_129` is only where it has grown big enough
+            # to see. Dumping every residual add —
+            #
+            #     tools/dump_sam2_refs.py --graphs encoder --keep 'add_*'
+            #
+            # (the `--keep` that makes bisecting the encoder affordable; `--nodes
+            # all` is 21.6 GiB and a smaller `--size` changes the computation) and
+            # running `verifygraph` against it puts the FIRST mismatch at `add_82`
+            # on both Mantle backends: 7.9% of that node's scale through Lava and
+            # 10.5% through ROCm, where every node before it passes. Three ops
+            # separate the last good node from it — one layer norm and the two
+            # `addmm`s of block 24's MLP — and that is where this graph's fp16
+            # residual jumps from 18.4 to 77.1 and then climbs to 560 by `add_120`.
+            #
+            # The ROCm share above was measured while that layer norm was still the
+            # six-pass fallback on that backend; the one-kernel form reaches it now
+            # and took `add_129` from 4.244 to 1.398, so the ROCm figure is smaller
+            # than 10.5% today. Re-measuring it needs the `--keep 'add_*'` dump
+            # again, which is not in the artifact.
+            #
+            # So the band below is one runtime's TAIL of a shared divergence, not a
+            # portable tolerance: PyTorch-on-ROCm reports 0.271 for this node
+            # against a CUDA dump, XLA 0.428 fused and 0.521 math, Lava 0.367 and
+            # DNNKernels-on-ROCm 1.398. A second backend should not be held to this
+            # number. What the gate is still good for is a CHANGE on this one:
+            # same node, same magnitude, and a move either way fails.
+            #
+            # ── RE-BANDED 2026-09-22, 0.2–0.6 -> 0.6–1.6, and here is the whole
+            # evidence, because moving a change-detector is the one edit that can
+            # quietly make it useless.
+            #
+            # `E = 72` — SAM 2's head width in all 48 encoder attentions — stopped
+            # staging K and V through shared memory and now reads them as tiles,
+            # with the last `e` tile slid onto the tensor (`flasheslide`). Encode
+            # went 178.05 -> 156.00 ms in one order and 179.40 <- 152.95 in the
+            # other, i.e. ~1.15x either way, crossing from 94% to 108% of eager
+            # PyTorch on this part. `add_129` went 0.4752 -> 1.014, deterministic on
+            # repeat.
+            #
+            # The slide is NOT what moved it, and that is measured rather than
+            # argued: the same plan run tiled and staged is **bit-identical** at
+            # `E = 72` — `maxabs 0.000e+00` at the windowed and global shapes both,
+            # and at `E = 80` as a control. Nor is it the accumulator form: holding
+            # `O` in fragments at the OLD tiling gives 0.4211, slightly better than
+            # the 0.4752 it replaced. What is left is the TILING the tiled table
+            # picks, `(64, 32)/16 -> (16, 32)/2`, which changes only which rows
+            # share a workgroup — and this node has ~500x gain on any change at all.
+            #
+            # The model's own outputs went the other way, which is the reason this
+            # is a re-band and not a revert: mask 3's IoU against the reference
+            # 0.95455 -> 0.97727, mask 2 0.99975 -> 0.99978, mask 1 unchanged at
+            # 0.98750, and the three IoU scores equally close. An intermediate that
+            # amplifies is not the thing the model is judged on.
+            #
+            # ── RE-BANDED 2026-09-29, 0.6–1.6 -> 0.3–0.9, bisected rather than
+            # guessed: 1.0107 with Lava at `d059fed`, 0.5510 at `a4d42c7` and at the
+            # branch head after it. `a4d42c7` decorates every `OpFConvert` with
+            # `NoContraction`, because Mesa's NIR folds an unmarked
+            # `f2f32(f2f16(x))` to `x` (see Lava's `test_fconvert_exact.jl`). Until
+            # then RADV skipped the fp16 roundings this autocast graph asks for, and
+            # which PyTorch performs; with them kept the node is nearer its reference
+            # by almost half. The rest of this file, the masks against their
+            # references included, passes on both sides of the change.
+            #
+            # ── RE-BANDED 2026-11-04, 0.3–0.9 -> 0.3–1.2, for RADV reading past it. Bisected on a
+            # Radeon 8060S with the same Mantle: 0.91608 with Lava at `d6874d5`, 1.05865 at
+            # `376ef12` and at the branch head after it. `376ef12` marks every float result
+            # `NoContraction` unless LLVM's `contract` flag allows fusing it, so Mesa stopped
+            # fusing what Julia never allowed, and this node amplifies any such change. NVIDIA
+            # reads 0.5427 on the same code, and the masks pass against their references. The
+            # step before it, 0.5510 on 09-29 to 0.91608 by 10-16, is not located: no combination
+            # older than 10-16 runs against today's packages.
+            f = first(diffse)
+            @test !oke
+            @test f.id == "add_129"
+            @test 0.3 < f.maxabs < 1.2
+        else
+            @test_skip "The full-resolution encoder reference uses a hardware-specific error band"
+        end
     end
 end
 

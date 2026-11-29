@@ -259,7 +259,9 @@ can test one named package or the whole repository.
 
 Jobs use the repository's Julia project and reuse Julia's dependency and
 compilation caches. Hosted jobs exercise the available fixtures and numerical
-checks. GPU latency assertions run in the regular package suites on hardware.
+checks. The Whisper job checks one transcript and SAM 2 checks the decoder.
+The regular suites on hardware also cover multi-window replay, full SAM 2
+encoder parity, and GPU latency.
 Full checkpoints for Bonsai, Horizon, Hunyuan3D, Qwen-Image, and TRELLIS.2
 are tested separately on hardware.
 

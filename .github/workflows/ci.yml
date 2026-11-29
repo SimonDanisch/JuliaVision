@@ -75,6 +75,12 @@ jobs:
         env:
           JULIAVISION_TEST_PACKAGE: ${{ matrix.package }}
         run: |
+          case "$JULIAVISION_TEST_PACKAGE" in
+            SAM2Runner|WhisperRunner)
+              # These workloads run a full encoder before the suite starts.
+              printf '[%s]\nprecompile_workload = false\n' "$JULIAVISION_TEST_PACKAGE" > LocalPreferences.toml
+              ;;
+          esac
           xvfb-run -a julia --startup-file=no --project=. --threads=2 \
             .github/scripts/test_package.jl "$JULIAVISION_TEST_PACKAGE"
 
