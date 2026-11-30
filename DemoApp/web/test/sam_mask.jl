@@ -8,20 +8,20 @@ function smoke_sam_mask(url)
         js = """
             (async () => {
                 const card = document.querySelector('[data-manifest="sam2.json"]');
-                const stop = card.querySelector('[data-stop]');
+                const stop = card.querySelector('[data-toggle]');
                 const canvas = card.querySelector('canvas');
                 const status = () => card.querySelector('[role=status]').textContent;
-                const waiting = () => status().startsWith('Click the image');
+                const waiting = () => img.classList.contains('point-select');
                 async function wait(check) {
                     const end = Date.now() + 180000;
                     while (!check()) {
-                        if (stop.disabled || Date.now() >= end) throw new Error(status());
+                        if (stop.dataset.running === 'false' || Date.now() >= end) throw new Error(status());
                         await new Promise(resolve => setTimeout(resolve, 50));
                     }
                 }
-                card.querySelector('[data-start]').click();
-                await wait(waiting);
                 const img = card.querySelector('img');
+                stop.click();
+                await wait(waiting);
                 const r = img.getBoundingClientRect();
                 const x = 0.540, y = 0.529;
                 img.dispatchEvent(new MouseEvent('click', {
@@ -56,6 +56,27 @@ function smoke_sam_mask(url)
                     }
                 }
                 const proposals = card.querySelector('[data-mask]').options.length;
+                const controls = card.querySelector('[data-points]');
+                if (!controls.hidden) {
+                    const click = (x, y, shiftKey = false) => img.dispatchEvent(new MouseEvent('click', {
+                        clientX: r.left + r.width*x, clientY: r.top + r.height*y, shiftKey,
+                    }));
+                    const first = canvas.toDataURL();
+                    click(0.56, 0.69);
+                    await wait(() => waiting() && status().startsWith('2 of'));
+                    if (canvas.toDataURL() === first) throw new Error('The second point had no effect');
+                    click(0.80, 0.60, true);
+                    await wait(() => waiting() && status().startsWith('3 of'));
+                    click(0.38, 0.62);
+                    await wait(() => waiting() && status().startsWith('4 of'));
+                    controls.querySelector('[data-undo-point]').click();
+                    await wait(() => waiting() && status().startsWith('3 of'));
+                    controls.querySelector('[data-clear-points]').click();
+                    await wait(() => waiting() && canvas.hidden);
+                    click(x, y);
+                    await wait(() => waiting() && status().startsWith('1 of'));
+                    if (canvas.toDataURL() !== first) throw new Error('Clearing points did not restore the original mask');
+                }
                 stop.click();
                 return [foreground, foreground-component.length, proposals];
             })()

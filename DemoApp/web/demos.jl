@@ -35,7 +35,8 @@ function studio_camera_matrices(camera)
               view=start + fieldoffset(typeof(transform), 2))
 end
 
-function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, target=STUDIO_TARGET, fov=STUDIO_FOV)
+function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, target=STUDIO_TARGET,
+                fov=STUDIO_FOV, min_eye_radius=0f0)
     scene = scene_builder(device)
     film, camera = studio_film(device, 512; eye, target, fov)
     integrator = Hikari.VolPath(; samples=1, max_depth=24)
@@ -94,7 +95,7 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
         denoise = length(c.steps)
         frame!(c, pixels!(true); channels=4)
         c.steps[marker] = (; name="camera", args=(; reset, sample, guides, preview, denoise,
-            last=length(c.steps), matrices, eye=Tuple(eye), target=Tuple(target), fov))
+            last=length(c.steps), matrices, eye=Tuple(eye), target=Tuple(target), fov, min_eye_radius))
         @assert all(step -> step.name in ("submit", "replay", "finish", "readBuffer", "frame"),
                     @view c.steps[reset+1:end])
         return image

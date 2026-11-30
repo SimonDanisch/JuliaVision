@@ -1,12 +1,13 @@
 module WebDemos
 
-using Bonito, ElectronCall, Mantle, PNGFiles
+using Bonito, ElectronCall, GeometryBasics, Mantle, PNGFiles
 include("page.jl")
 using .WebDemoPage: DEMO_CATALOG, HIKARI_GLTF_SCENES, export_page
 
 include("capture.jl")
 include("demos.jl")
 include("hikari_gltf.jl")
+include("hikari_blackhole.jl")
 include("sam2_demo.jl")
 
 function capture_demo(output, demo)
@@ -27,7 +28,8 @@ function capture_demo(output, demo)
     end
 end
 
-function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothing)
+function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothing,
+               blackhole_film=nothing, blackhole_snapshot=nothing)
     root = abspath(output)
     specs = DEMOS
     if sam2_export !== nothing
@@ -38,6 +40,8 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
     all(id -> any(d -> d.id == id, specs), selected) ||
         throw(ArgumentError("Unknown demo name. Building SAM 2 requires --sam2-export."))
     isempty(selected) && error("Select at least one demo")
+    (blackhole_film === nothing) == (blackhole_snapshot === nothing) ||
+        throw(ArgumentError("Supply both --blackhole-film and --blackhole-snapshot"))
     gltf_specs = if gltf_scenes !== nothing && "hikari" in selected
         map(preset -> gltf_demo(preset, gltf_scenes), HIKARI_GLTF_SCENES)
     else
@@ -48,8 +52,13 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
     (isdir(root) && !isempty(readdir(root))) && throw(ArgumentError("Export directory must be empty: $root"))
     mkpath(joinpath(root, "store"))
     cp(joinpath(dirname(pathof(extension)), "executor.js"), joinpath(root, "mantle-executor.js"); force=true)
-    for demo in (filter(d -> d.id in selected, specs)..., gltf_specs...)
-        capture_demo(root, demo)
+    blackhole_specs = if blackhole_film !== nothing && "hikari" in selected
+        (blackhole_demo(abspath(blackhole_film), abspath(blackhole_snapshot)),)
+    else
+        ()
+    end
+    for demo in (filter(d -> d.id in selected, specs)..., gltf_specs..., blackhole_specs...)
+        Base.invokelatest(capture_demo, root, demo)
     end
     return export_page(root; selected)
 end
@@ -57,6 +66,8 @@ end
 function main(args)
     sam2_export = nothing
     gltf_scenes = nothing
+    blackhole_film = nothing
+    blackhole_snapshot = nothing
     while !isempty(args) && startswith(first(args), "--")
         flag = popfirst!(args)
         isempty(args) && error("Missing directory for $flag")
@@ -64,13 +75,17 @@ function main(args)
             sam2_export = popfirst!(args)
         elseif flag == "--gltf-scenes"
             gltf_scenes = popfirst!(args)
+        elseif flag == "--blackhole-film"
+            blackhole_film = popfirst!(args)
+        elseif flag == "--blackhole-snapshot"
+            blackhole_snapshot = popfirst!(args)
         else
             error("Unknown option $flag")
         end
     end
-    isempty(args) && error("Usage: julia --project=. DemoApp/web/build.jl [--sam2-export PATH] [--gltf-scenes DIR] OUTPUT [DEMO...]")
+    isempty(args) && error("Usage: julia --project=. DemoApp/web/build.jl [OPTIONS] OUTPUT [DEMO...]")
     output = popfirst!(args)
-    build(output; selected=isempty(args) ? nothing : args, sam2_export, gltf_scenes)
+    build(output; selected=isempty(args) ? nothing : args, sam2_export, gltf_scenes, blackhole_film, blackhole_snapshot)
 end
 
 end

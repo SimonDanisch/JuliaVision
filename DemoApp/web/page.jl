@@ -1,6 +1,7 @@
 module WebDemoPage
 
 using Bonito
+using JSON3
 using SHA: sha256
 const D = Bonito.DOM
 
@@ -9,6 +10,13 @@ const HIKARI_GLTF_SCENES = (
         eye=(3.0f0, -9.4f0, 4.2f0), target=(0f0, 0f0, 1.8f0)),
     (; id="hikari-avocado", model="Avocado", title="Avocado",
         eye=(1.8f0, -8.0f0, 3.7f0), target=(0f0, 0f0, 1.75f0)),
+)
+
+const HIKARI_SCENES = (
+    (; id="hikari-blackhole", title="Black hole · GRMHD plasma",
+        source="https://github.com/SimonDanisch/Makie4Science/tree/9b908f83963f8cf8882dc9ed88c270ad997443f7/Blackhole"),
+    (merge(s, (; source="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/$(s.model)"))
+     for s in HIKARI_GLTF_SCENES)...,
 )
 
 const DEMO_CATALOG = (
@@ -27,10 +35,10 @@ function card(demo)
     scenes = isempty(demo.scenes) ? nothing : D.label("Scene ", D.select(
         D.option("Studio logo"; value=demo.manifest, Symbol("data-poster") => demo.poster),
         (D.option(s.title; value=s.manifest, Symbol("data-poster") => s.poster,
-                  Symbol("data-source") => "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/$(s.model)")
+                  Symbol("data-source") => s.source)
          for s in demo.scenes)...;
         Symbol("data-hikari-scene") => ""); class="scene-picker")
-    source = isempty(demo.scenes) ? nothing : D.a("Model source"; hidden=true, Symbol("data-model-source") => "")
+    source = isempty(demo.scenes) ? nothing : D.a("Scene source"; hidden=true, Symbol("data-model-source") => "")
     segmentation = demo.id == "sam2"
     compare = demo.id in ("hikari", "sam2") ? nothing :
         D.button("Show input"; type="button", hidden=true, Symbol("data-compare") => "")
@@ -38,20 +46,27 @@ function card(demo)
         (D.option(string(i); value=string(i - 1)) for i in 1:3)...;
         disabled=true, Symbol("data-mask") => "");
         hidden=true, class="mask-picker") : nothing
+    prompts = segmentation ? D.div(
+        D.label(D.input(; type="checkbox", Symbol("data-negative-point") => ""), "Exclude"),
+        D.button("Undo point"; type="button", Symbol("data-undo-point") => ""),
+        D.button("Clear points"; type="button", Symbol("data-clear-points") => "");
+        class="controls prompt-controls", hidden=true, Symbol("data-points") => "") : nothing
     return D.article(
         D.header(D.h2(demo.title), D.p(demo.detail)),
         D.div(D.img(; src=demo.poster, alt="$(demo.title) preview"),
               D.canvas(; hidden=true, Symbol("aria-label") => "$(demo.title) output");
               class=segmentation ? "image segmentation" : "image"),
-        D.div(D.button("Start"; type="button", Symbol("data-start") => ""),
-              D.button("Stop"; type="button", Symbol("data-stop") => "", disabled=true),
+        D.div(D.button("Start"; type="button", Symbol("data-toggle") => "",
+                       Symbol("data-running") => "false"),
               reset, scenes, source, upload, compare, choices; class="controls"),
+        prompts,
         camera ? D.p("Drag to orbit · Right-drag or Shift-drag to pan · Scroll or pinch to zoom"; class="camera-help") : nothing,
-        D.p("Ready"; role="status", class="status");
+        D.div(D.span(; class="spinner", hidden=true, Symbol("aria-hidden") => "true"),
+              D.p("Ready"; role="status"); class="status");
         class="demo", Symbol("data-manifest") => demo.manifest)
 end
 
-function page(demos, executor_file)
+function page(demos, executor_file, features)
     return Bonito.App(; title="JuliaVision · WebGPU demos") do session
         script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
         style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
@@ -63,7 +78,7 @@ function page(demos, executor_file)
                      D.p("Run Julia’s image models and path tracer on your device.")),
             D.section(map(card, demos)...; class="demos", Symbol("aria-label") => "WebGPU demos"),
             D.script(""; type="module", src=script);
-            Symbol("data-executor") => executor)
+            Symbol("data-executor") => executor, Symbol("data-features") => join(features, ' '))
     end
 end
 
@@ -86,14 +101,17 @@ function export_page(output; selected=map(d -> d.id, DEMO_CATALOG))
     isdir(joinpath(root, "store")) || error("Missing WebGPU capture store")
     demos = map(filter(d -> d.id in selected, DEMO_CATALOG)) do demo
         scenes = if demo.id == "hikari"
-            [merge(s, capture_files(root, s.id)) for s in HIKARI_GLTF_SCENES
+            [merge(s, capture_files(root, s.id)) for s in HIKARI_SCENES
              if isfile(joinpath(root, s.id * ".json"))]
         else
             ()
         end
         return (; demo..., capture_files(root, demo.id)..., scenes)
     end
-    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file);
+    manifests = [asset.manifest for demo in demos for asset in (demo, demo.scenes...)]
+    features = sort!(unique!([String(feature) for file in manifests
+                             for feature in JSON3.read(read(joinpath(root, file))).features]))
+    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features);
         asset_server=Bonito.AssetFolder(root, root))
     return root
 end

@@ -11,7 +11,7 @@ function smoke_hikari_camera(url)
             var surface = card.querySelector(".image");
             var statusLabel = card.querySelector("[role=status]");
             var reset = card.querySelector("[data-camera-reset]");
-            var stopButton = card.querySelector("[data-stop]");
+            var stopButton = card.querySelector("[data-toggle]");
             var canvas = card.querySelector("canvas");
             var cameraFrames = [];
             var builds = 0;
@@ -27,12 +27,12 @@ function smoke_hikari_camera(url)
                     cameraFrames.push({samples, bytes});
                 }
             }).observe(statusLabel, {childList: true});
-            card.querySelector("[data-start]").click();
+            card.querySelector("[data-toggle]").click();
             true
         """)
         status() = evaluate("statusLabel.textContent")
         waitfor(predicate, secs=30) =
-            @assert timedwait(() -> evaluate(predicate) || evaluate("stopButton.disabled"), secs; pollint=0.05) == :ok &&
+            @assert timedwait(() -> evaluate(predicate) || evaluate("stopButton.dataset.running === 'false'"), secs; pollint=0.05) == :ok &&
                 evaluate(predicate) status()
         waitfor("!reset.disabled && cameraFrames.some(f => f.samples >= 14)", 120)
         @assert evaluate("canvas.width === 512 && canvas.height === 512")
@@ -77,7 +77,7 @@ function smoke_hikari_camera(url)
         @assert difference("initial", "cameraFrames.find(f => f.samples === 4).bytes") < 1 "Reset should restore the initial view"
         @assert evaluate("builds") == builds "Camera movement should reuse the compiled pipelines"
         evaluate("stopButton.click(); true")
-        @assert timedwait(() -> evaluate("stopButton.disabled && reset.disabled && statusLabel.textContent === 'Stopped'"),
+        @assert timedwait(() -> evaluate("stopButton.dataset.running === 'false' && reset.disabled && statusLabel.textContent === 'Stopped'"),
                           15; pollint=0.05) == :ok status()
         println("Hikari reset restored the original view, reused the pipelines, and stopped")
     finally

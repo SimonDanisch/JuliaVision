@@ -161,6 +161,8 @@ def main():
     ap.add_argument("--points", type=int, default=MAXPOINTS,
                     help="point slots the decoder graph is exported for; "
                          "unused slots carry label -1")
+    ap.add_argument("--exact-points", type=int,
+                    help="export an encoder shared by decoders for each prompt count up to this limit")
     ap.add_argument("--image-predictor", action="store_true",
                     help="include the no-memory embedding used by SAM2ImagePredictor")
     ap.add_argument("--precision", default="autocast", choices=["autocast", "fp32"],
@@ -174,7 +176,9 @@ def main():
                          "against")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
-    npoints = args.points
+    if args.exact_points is not None and args.exact_points < 1:
+        ap.error("--exact-points must be positive")
+    counts = [args.points] if args.exact_points is None else range(1, args.exact_points + 1)
     out = Path(args.out or (ROOT / "gen" / "graphs" / f"sam2-{args.size}"))
     out.mkdir(parents=True, exist_ok=True)
 
@@ -207,19 +211,30 @@ def main():
 
         nfpn = len(feats) // 2
         f0, f1, f2 = feats[0], feats[1], feats[nfpn - 1]
-        point = torch.full((1, npoints, 2), res / 2.0, device=dev)
-        label = torch.full((1, npoints), -1, dtype=torch.int32, device=dev)
-        label[0, 0] = 1
     # The decoder is exported under its own policy, in its own context. The
     # features it consumes come out of the encoder in whatever dtype that graph
     # ends in, so they are cast to the decoder's input dtype here — `DNNKernels`'
     # `decode` does the same on the device side, from the graph's declared types.
     with torch.no_grad(), EG.precision_ctx(args.decoder_precision):
         df = [t.float() for t in (f0, f1, f2)] if args.decoder_precision == "fp32" else [f0, f1, f2]
-        ep = export(dec, (df[0], df[1], df[2], point, label),
-                    strict=False).run_decompositions()
-        graphs["sam2_decoder"] = EG.convert(ep, ({},) * 5, "sam2_decoder")
-        constants.update(EG.save_constants(ep))
+        for npoints in counts:
+            name = "sam2_decoder" if npoints == counts[0] else f"sam2_decoder_{npoints}"
+            point = torch.full((1, npoints, 2), res / 2.0, device=dev)
+            label = torch.full((1, npoints), -1, dtype=torch.int32, device=dev)
+            label[0, :npoints if args.exact_points is not None else 1] = 1
+            ep = export(dec, (df[0], df[1], df[2], point, label),
+                        strict=False).run_decompositions()
+            decoder = EG.convert(ep, ({},) * 5, name)
+            lifted = EG.save_constants(ep)
+            if npoints != counts[0]:
+                # Lifted constants from this trace may share names with another
+                # trace even when their shapes differ.
+                for buffer in decoder["buffers"]:
+                    if buffer["kind"] == "weight" and buffer["key"] in lifted:
+                        buffer["key"] = f"{name}.{buffer['key']}"
+                lifted = {f"{name}.{key}": value for key, value in lifted.items()}
+            graphs[name] = decoder
+            constants.update(lifted)
 
     hist = {}
     for name, g in graphs.items():

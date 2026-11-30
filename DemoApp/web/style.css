@@ -29,10 +29,16 @@ p { color: #b6beb3; margin: .4rem 0 0; }
 [hidden] { display: none !important; }
 .controls { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
 .controls button, .upload { font: inherit; font-size: .92rem; border-radius: .4rem; padding: .5rem .9rem; cursor: pointer; }
-button[data-start] { color: #101912; background: #ace6b1; border: 1px solid #ace6b1; font-weight: 670; }
-button[data-stop], button[data-compare], button[data-camera-reset], .upload { color: #e4e8e0; border: 1px solid #4b554e; background: transparent; }
+button[data-toggle] { min-width: 5rem; color: #101912; background: #ace6b1; border: 1px solid #ace6b1; font-weight: 670; }
+button[data-toggle][data-running="true"], button[data-compare], button[data-camera-reset], .prompt-controls button, .upload { color: #e4e8e0; border: 1px solid #4b554e; background: transparent; }
+.prompt-controls { margin-top: .65rem; }
+.prompt-controls label { display: inline-flex; align-items: center; gap: .3em; font-size: .92rem; }
 button:disabled { opacity: .5; cursor: default; }
 .upload { position: relative; overflow: hidden; }
 .upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .upload:focus-within, :focus-visible { outline: 2px solid #ace6b1; outline-offset: 3px; }
-.status { min-height: 1.5em; margin-top: .7rem; overflow-wrap: anywhere; white-space: pre-line; }
+.status { display: flex; align-items: baseline; gap: .55rem; min-height: 1.5em; margin-top: .7rem; overflow-wrap: anywhere; white-space: pre-line; }
+.status p { margin: 0; }
+.spinner { flex: none; align-self: start; margin-top: .28em; width: .85em; height: .85em; border: .14em solid #48564d; border-top-color: #ace6b1; border-radius: 50%; animation: webgpu-spin .8s linear infinite; }
+@keyframes webgpu-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }

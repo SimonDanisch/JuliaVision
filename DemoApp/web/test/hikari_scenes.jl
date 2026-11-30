@@ -11,22 +11,24 @@ function smoke_hikari_scenes(url)
                 const card = picker.closest('article');
                 const poster = card.querySelector('img');
                 const canvas = card.querySelector('canvas');
-                const start = card.querySelector('[data-start]');
-                const stop = card.querySelector('[data-stop]');
+                const stop = card.querySelector('[data-toggle]');
                 const status = () => card.querySelector('[role=status]').textContent;
                 const pause = () => new Promise(resolve => setTimeout(resolve, 70));
+                const presets = Array.from(picker.options, option => option.value);
+                if (presets.length < 2) throw new Error('Expected a captured scene preset');
                 const frames = [];
-                for (const id of ['hikari-lantern', 'hikari-avocado', 'hikari']) {
-                    picker.value = id + '.json';
+                for (const manifest of presets) {
+                    picker.value = manifest;
+                    const id = manifest.replace('.json', '');
                     picker.dispatchEvent(new Event('change', {bubbles:true}));
                     await poster.decode();
                     if (poster.hidden || !canvas.hidden || !poster.src.includes(id + '.png?')) {
                         throw new Error('Wrong preview for ' + id);
                     }
-                    start.click();
+                    stop.click();
                     if (!picker.disabled) throw new Error('Scene selection must wait for Stop');
                     const end = Date.now() + 120000;
-                    while (stop.disabled === false && (parseInt(status()) || 0) < 14 && Date.now() < end) await pause();
+                    while (stop.dataset.running === 'true' && (parseInt(status()) || 0) < 14 && Date.now() < end) await pause();
                     if ((parseInt(status()) || 0) < 14 || canvas.hidden || canvas.width !== 512 || canvas.height !== 512) {
                         throw new Error(id + ' failed to render: ' + status());
                     }
@@ -40,8 +42,8 @@ function smoke_hikari_scenes(url)
             })()
         """
         result = ElectronCall.@js win js
-        @assert result == [3, 3]
-        println("All three Hikari scenes switched, rendered distinct 512 × 512 frames, and stopped")
+        @assert result[1] >= 2 && result[1] == result[2]
+        println("All $(result[1]) Hikari scenes switched, rendered distinct 512 × 512 frames, and stopped")
     finally
         close(app)
     end

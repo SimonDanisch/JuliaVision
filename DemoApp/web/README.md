@@ -7,13 +7,20 @@ right-drag or Shift-drag to pan, and scroll or pinch to zoom. Reset camera or
 double-click to restore the studio view. Moving the camera restarts sampling.
 Once the view settles, OIDN filters the four-sample frame and updates every ten
 more samples until Stop.
-Start SAM 2.1, click the image, and choose among three mask proposals. Another
-click reuses the current image embedding.
+Each demo has one Start/Stop button. Starting another demo keeps the current
+output visible and releases the previous demo's GPU allocations. Starting it
+again runs from the beginning. The page shares one WebGPU device and Mantle's
+bounded pipeline cache across runs. It displays separate indicators for
+downloading files, compiling pipelines, and setting up the scene or model.
 
-The Hikari scene picker includes two textured glTF samples when their captures
-are present. MeshIO loads the models at build time and RayMakie maps their
-materials into Hikari. The previews use the same progressive rendering and
-camera controls as the studio logo.
+Start SAM 2.1, click the image, and choose among three mask proposals. Add up to
+four points to refine the mask. Turn on Exclude or Shift-click for a negative
+point. Undo removes the last point and Clear starts a fresh selection. All
+prompts reuse the current image embedding.
+
+The Hikari scene picker includes the Blackhole film's Schwarzschild medium.
+The camera traces through a real GRMHD snapshot, including light bending and
+Doppler shifts. The default camera stays outside the plasma volume.
 
 ## Build and preview
 
@@ -37,6 +44,12 @@ The capture puts each model under studio lighting and caps texture dimensions
 at 1024 pixels for browser memory. [Lantern](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Lantern) ·
 [Avocado](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Avocado)
 
+To capture the black hole, install GRMHDSnapshots 0.2 in the capture project
+and pass `--blackhole-film DIR --blackhole-snapshot FILE`. Use the
+Blackhole project's `film` directory for `DIR` and its Illinois MAD snapshot
+`torus.out0.05000.h5` for `FILE`. The capture uses the film's plasma and
+Schwarzschild transport with a black background.
+
 ## Live GLB uploads
 
 The live viewer accepts self-contained glTF 2.0 binary files up to 32 MiB. It
@@ -59,7 +72,7 @@ checkout, then supply the graph directory to the capture build.
 ```sh
 curl -fL https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt \
   -o /tmp/sam2.1_hiera_tiny.pt
-uv run tools/export_sam2.py --size tiny --resolution 512 --points 1 --image-predictor \
+uv run tools/export_sam2.py --size tiny --resolution 512 --exact-points 4 --image-predictor \
   --checkpoint /tmp/sam2.1_hiera_tiny.pt --out /tmp/sam2-tiny-web
 julia --project=. /path/to/JuliaVision/DemoApp/web/build.jl \
   --sam2-export /tmp/sam2-tiny-web /tmp/juliavision-pages

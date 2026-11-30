@@ -7,6 +7,7 @@ const methods = new Set([
 ]);
 let executorPromise;
 let cachePromise;
+const pipelineMethods = new Set(["createPipeline", "createComputePipelines", "createRenderPipeline"]);
 
 function executor() {
     const { executor } = document.querySelector("[data-executor]").dataset;
@@ -124,17 +125,46 @@ function paint(canvas, bytes, { width, height, channels, bytes_per_channel, xfir
     canvas.hidden = false;
 }
 
-function choosePoint(poster, signal) {
+function choosePoints(card, points, limit, signal) {
     signal.throwIfAborted();
+    const poster = card.querySelector("img");
+    const controls = card.querySelector("[data-points]");
+    const exclude = controls.querySelector("[data-negative-point]");
+    const undo = controls.querySelector("[data-undo-point]");
+    const reset = controls.querySelector("[data-clear-points]");
+    const masks = card.querySelector("[data-mask]");
     return new Promise((resolve, reject) => {
         function clear() {
             poster.removeEventListener("click", click);
+            undo.removeEventListener("click", removePoint);
+            reset.removeEventListener("click", resetPoints);
             signal.removeEventListener("abort", abort);
             poster.classList.remove("point-select");
+            undo.disabled = reset.disabled = true;
         }
         function abort() {
             clear();
             reject(signal.reason);
+        }
+        function submit() {
+            if (!points.length) {
+                card.querySelector("canvas").hidden = true;
+                masks.parentElement.hidden = true;
+                masks.onchange = null;
+                undo.disabled = reset.disabled = true;
+                showStatus(card, "Click the image to select an object.");
+                return;
+            }
+            clear();
+            resolve(points.slice());
+        }
+        function removePoint() {
+            points.pop();
+            submit();
+        }
+        function resetPoints() {
+            points.length = 0;
+            submit();
         }
         function click(event) {
             const rect = poster.getBoundingClientRect();
@@ -142,25 +172,36 @@ function choosePoint(poster, signal) {
                 { width: poster.naturalWidth, height: poster.naturalHeight }, rect.width, rect.height);
             const u = (event.clientX - rect.left - x) / w, v = (event.clientY - rect.top - y) / h;
             if (u < 0 || v < 0 || u > 1 || v > 1) return;
-            clear();
-            resolve([u, v]);
+            if (limit === 1) points.length = 0;
+            if (points.length === limit) {
+                showStatus(card, `Up to ${limit} points. Undo or clear a point to add another.`);
+                return;
+            }
+            points.push({ u, v, label: limit > 1 && (exclude.checked || event.shiftKey) ? 0 : 1 });
+            submit();
         }
+        controls.hidden = limit === 1;
+        undo.disabled = reset.disabled = !points.length;
         poster.classList.add("point-select");
         poster.addEventListener("click", click);
+        undo.addEventListener("click", removePoint);
+        reset.addEventListener("click", resetPoints);
         signal.addEventListener("abort", abort, { once: true });
     });
 }
 
-function maskPrompt(point, {res, points}) {
-    const coordinates = new Float32Array(2 * points);
-    coordinates[0] = res * point[0];
-    coordinates[1] = res * point[1];
-    const labels = new Int32Array(points).fill(-1);
-    labels[0] = 1;
+function maskPrompt(points, res, count) {
+    const coordinates = new Float32Array(2 * count);
+    const labels = new Int32Array(count).fill(-1);
+    points.forEach(({ u, v, label }, index) => {
+        coordinates[2 * index] = res * u;
+        coordinates[2 * index + 1] = res * v;
+        labels[index] = label;
+    });
     return { coordinates: new Uint8Array(coordinates.buffer), labels: new Uint8Array(labels.buffer) };
 }
 
-function paintMask(canvas, poster, values, shape, selection, point) {
+function paintMask(canvas, poster, values, shape, selection, points) {
     const { width, height } = shape;
     const scale = Math.min(1, 640 / Math.max(poster.naturalWidth, poster.naturalHeight));
     canvas.width = Math.max(1, Math.round(poster.naturalWidth * scale));
@@ -189,13 +230,15 @@ function paintMask(canvas, poster, values, shape, selection, point) {
         }
     }
     context.putImageData(image, 0, 0);
-    context.beginPath();
-    context.arc(point[0] * canvas.width, point[1] * canvas.height, 5, 0, 2 * Math.PI);
-    context.fillStyle = "#fff";
-    context.fill();
     context.lineWidth = 2;
     context.strokeStyle = "#10271e";
-    context.stroke();
+    for (const { u, v, label } of points) {
+        context.beginPath();
+        context.arc(u * canvas.width, v * canvas.height, 5, 0, 2 * Math.PI);
+        context.fillStyle = label ? "#fff" : "#ff9e96";
+        context.fill();
+        context.stroke();
+    }
     canvas.hidden = false;
 }
 
@@ -220,11 +263,20 @@ function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo, inputRect) {
 }
 
 let active;
+let running;
+let handoff = Promise.resolve();
+const features = (document.querySelector("[data-executor]").dataset.features ?? "").split(" ").filter(Boolean);
 const yieldToPage = () => new Promise(resolve => setTimeout(resolve, 0));
 
 class WebGPUDeviceLost extends Error {}
 
-function studioCamera(card, { eye, target, fov, matrices }, signal) {
+function showStatus(card, message, busy = false) {
+    const status = card.querySelector("[role=status]");
+    if (status.textContent !== message) status.textContent = message;
+    card.querySelector(".spinner").hidden = !busy;
+}
+
+function studioCamera(card, { eye, target, fov, matrices, min_eye_radius = 0 }, signal) {
     const surface = card.querySelector(".image");
     const reset = card.querySelector("[data-camera-reset]");
     const pointers = new Map();
@@ -248,7 +300,7 @@ function studioCamera(card, { eye, target, fov, matrices }, signal) {
     }
     function move(x, y, pan, zoom = 1) {
         const height = surface.clientHeight;
-        const distance = clamp(pose.distance * zoom, 1, 60);
+        const distance = clamp(pose.distance * zoom, Math.max(1, min_eye_radius), 60);
         const yaw = pose.yaw - (pan ? 0 : 2 * Math.PI * x / height);
         const pitch = clamp(pose.pitch + (pan ? 0 : Math.PI * y / height), -1.48, 1.48);
         let center = pose.target;
@@ -258,7 +310,14 @@ function studioCamera(card, { eye, target, fov, matrices }, signal) {
             center = center.map((v, i) => v + scale * (y * up[i] - x * right[i]));
         }
         if (center === pose.target && distance === pose.distance && yaw === pose.yaw && pitch === pose.pitch) return;
-        setPose({ target: center, yaw, pitch, distance });
+        const next = { target: center, yaw, pitch, distance };
+        // The recorded camera starts outside the plasma. Keep that initial
+        // medium valid even after a pan followed by an orbit or zoom.
+        if (min_eye_radius > 0) {
+            const back = basis(next)[2];
+            if (Math.hypot(...center.map((v, i) => v + distance * back[i])) < min_eye_radius) return;
+        }
+        setPose(next);
     }
     const resetPose = () => { if (pose !== initial) setPose(initial); };
     listen(reset, "click", resetPose);
@@ -331,7 +390,6 @@ function studioCamera(card, { eye, target, fov, matrices }, signal) {
 async function runHikari(card, config, steps, loadStep, execute, signal) {
     const canvas = card.querySelector("canvas");
     const poster = card.querySelector("img");
-    const status = card.querySelector("[role=status]");
     const camera = studioCamera(card, config, signal);
     const { reset, sample, guides, preview, denoise, last } = config;
     const play = async (first, end, revision, samples) => {
@@ -345,7 +403,7 @@ async function runHikari(card, config, steps, loadStep, execute, signal) {
                 if (index < denoise || camera.revision === revision) {
                     paint(canvas, bytes, step.args);
                     poster.hidden = true;
-                    status.textContent = `${samples} samples per pixel`;
+                    showStatus(card, `${samples} samples per pixel`);
                 }
                 continue;
             }
@@ -362,7 +420,7 @@ async function runHikari(card, config, steps, loadStep, execute, signal) {
         signal.throwIfAborted();
         if (revision !== camera.revision) {
             revision = camera.revision;
-            if (revision > 0) status.textContent = "Moving camera…";
+            if (revision > 0) showStatus(card, "Moving camera…");
             samples = 0;
             nextDenoise = 4;
             await play(reset, sample);
@@ -385,7 +443,6 @@ async function runHikari(card, config, steps, loadStep, execute, signal) {
 }
 
 async function runDemo(card, stopSignal, retry = false) {
-    const status = card.querySelector("[role=status]");
     const canvas = card.querySelector("canvas");
     const poster = card.querySelector("img");
     const compare = card.querySelector("[data-compare]");
@@ -396,16 +453,9 @@ async function runDemo(card, stopSignal, retry = false) {
     const signal = AbortSignal.any([stopSignal, lost.signal, cleanup.signal]);
     let bitmap, webgpu, id, unwatchDevice;
     let phase = "opening the device";
-    const release = () => {
-        if (id === undefined) return;
-        const closing = id;
-        id = undefined;
-        unwatchDevice?.();
-        webgpu.close(closing, !signal.aborted);
-    };
-    stopSignal.addEventListener("abort", release, { once: true });
+    let queued = 0;
     try {
-        status.textContent = retry ? "WebGPU device lost. Restarting…" : "Loading WebGPU…";
+        showStatus(card, retry ? "WebGPU device lost. Restarting…" : "Downloading demo…", true);
         const response = await fetch(new URL(card.dataset.manifest, root), { signal, cache: "no-cache" });
         if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
         const capture = await response.json();
@@ -414,7 +464,8 @@ async function runDemo(card, stopSignal, retry = false) {
         webgpu = await executor();
         signal.throwIfAborted();
         const required = capture.features;
-        const info = await webgpu.open(undefined, required, 1, true);
+        showStatus(card, "Opening WebGPU…", true);
+        const info = await webgpu.open(undefined, features, 1, true);
         id = info.id;
         unwatchDevice = webgpu.watchDeviceLoss(id, details => {
             const message = details.message ? ` ${details.message}` : "";
@@ -423,7 +474,7 @@ async function runDemo(card, stopSignal, retry = false) {
         signal.throwIfAborted();
         const missing = required.filter(feature => !info.features.includes(feature));
         if (missing.length) throw new Error(`GPU features required by this demo: ${missing.join(", ")}`);
-        status.textContent = "Loading shaders and model data…";
+        showStatus(card, "Setting up demo…", true);
         const repeatTo = capture.steps.findIndex(step => step.name === "repeat");
         const cameraConfig = capture.steps.find(step => step.name === "camera")?.args;
         const repeatFrom = cameraConfig?.reset ?? capture.steps[repeatTo]?.args.start ?? 0;
@@ -432,21 +483,24 @@ async function runDemo(card, stopSignal, retry = false) {
         const inputRect = masks ? (_, width, height) => [0, 0, width, height] : imageFit;
         const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom, cameraConfig?.last ?? repeatTo, inputRect);
         let lastRead, lastSamples, sampleOffset = 0;
-        let point, prompt, scores;
-        let queued = 0;
+        const points = [];
+        let selectedPoints, prompt, scores;
+        let promptIndex, promptLimit;
         async function execute(step, args) {
             if (!methods.has(step.name)) throw new Error(`Unsupported GPU command ${step.name}`);
             signal.throwIfAborted();
             phase = step.name;
+            const submissions = step.name === "submit" || step.name === "replay";
+            if (submissions) queued++;
             const result = await webgpu[step.name](id, ...args);
             signal.throwIfAborted();
             if (["finish", "readBuffer", "readMapped"].includes(step.name)) queued = 0;
-            if (["submit", "replay"].includes(step.name) && ++queued === 8) {
+            if (submissions && queued === 8) {
                 // Bound GPU work and staging allocations on smaller devices.
                 if (await webgpu.finish(id)) throw new Error("A GPU kernel reported an error");
                 queued = 0;
             }
-            if (step.name === "createPipeline" || step.name === "createComputePipelines" || step.name === "createRenderPipeline") {
+            if (pipelineMethods.has(step.name)) {
                 for (const reply of Array.isArray(result) ? result : [result]) {
                     if (!reply.ok) throw new Error(reply.messages?.map(m => m.message).join("\n") || "Could not build a WebGPU pipeline");
                 }
@@ -466,15 +520,22 @@ async function runDemo(card, stopSignal, retry = false) {
             signal.throwIfAborted();
             const step = capture.steps[index];
             if (step.name === "camera") {
+                showStatus(card, "Tracing first samples…", true);
                 await runHikari(card, cameraConfig, capture.steps, loadStep, execute, signal);
                 return;
             }
             if (step.name === "prompt") {
                 phase = "waiting for a click";
-                status.textContent = "Click the image to select an object.";
-                point = await choosePoint(poster, signal);
-                prompt = maskPrompt(point, step.args);
-                status.textContent = "Finding masks…";
+                promptIndex = index;
+                const { res, points: count, variants } = step.args;
+                promptLimit = variants ? count : 1;
+                showStatus(card, points.length && promptLimit > 1
+                    ? `${points.length} of ${promptLimit} points. Click to refine the mask.`
+                    : "Click the image to select an object.");
+                selectedPoints = await choosePoints(card, points, promptLimit, signal);
+                prompt = maskPrompt(selectedPoints, res, variants ? selectedPoints.length : count);
+                if (variants) index = variants[selectedPoints.length - 1] - 1;
+                showStatus(card, "Finding masks…", true);
                 continue;
             }
             if (step.name === "scores") {
@@ -483,15 +544,17 @@ async function runDemo(card, stopSignal, retry = false) {
             }
             if (step.name === "masks") {
                 const values = floatValues(lastRead, step.args.bytes_per_channel);
-                const selectedPoint = point;
-                const draw = () => paintMask(canvas, poster, values, step.args, Number(masks.value), selectedPoint);
+                const drawnPoints = selectedPoints;
+                const draw = () => paintMask(canvas, poster, values, step.args, Number(masks.value), drawnPoints);
                 const candidates = scores.subarray(0, step.args.count);
                 masks.value = String(candidates.indexOf(Math.max(...candidates)));
                 masks.onchange = draw;
                 masks.disabled = false;
                 masks.parentElement.hidden = false;
                 draw();
+                showStatus(card, "Mask ready");
                 await yieldToPage();
+                index = promptIndex - 1;
                 continue;
             }
             if (step.name === "repeat") {
@@ -508,12 +571,19 @@ async function runDemo(card, stopSignal, retry = false) {
                     compare.textContent = "Show input";
                 }
                 lastSamples = step.args.samples == null ? lastSamples : step.args.samples + sampleOffset;
-                status.textContent = lastSamples === undefined ? "Running…" : `${lastSamples} samples per pixel`;
+                showStatus(card, lastSamples === undefined ? "Running…" : `${lastSamples} samples per pixel`);
                 await yieldToPage();
                 continue;
             }
             if (!methods.has(step.name)) throw new Error(`Unsupported GPU command ${step.name}`);
+            const building = pipelineMethods.has(step.name);
+            const preparing = !lastRead && !prompt;
+            if (preparing && (building || step.name === "submit")) {
+                showStatus(card, "Downloading shaders and data…", true);
+            }
             let args = await loadStep(index);
+            if (building) showStatus(card, "Compiling shaders…", true);
+            else if (preparing) showStatus(card, cameraConfig ? "Setting up scene…" : "Setting up model…", true);
             if (step.name === "submit" && prompt) {
                 const [commands, ...rest] = args;
                 args = [commands.map(command => command.data?.prompt
@@ -525,8 +595,9 @@ async function runDemo(card, stopSignal, retry = false) {
         signal.throwIfAborted();
         phase = "finishing GPU work";
         if (await webgpu.finish(id)) throw new Error("A GPU kernel reported an error");
+        queued = 0;
         signal.throwIfAborted();
-        status.textContent = lastSamples === undefined ? "Complete" : `Complete · ${lastSamples} samples per pixel`;
+        showStatus(card, lastSamples === undefined ? "Complete" : `Complete · ${lastSamples} samples per pixel`);
     } catch (error) {
         // Some implementations reject the readback just before resolving
         // device.lost. Let the loss notification supply its own message.
@@ -538,17 +609,27 @@ async function runDemo(card, stopSignal, retry = false) {
         }
         throw error;
     } finally {
-        stopSignal.removeEventListener("abort", release);
-        bitmap?.close();
-        release();
         cleanup.abort();
+        bitmap?.close();
+        if (id !== undefined) {
+            // Finish submissions before the next demo can allocate resources.
+            // Keep the device and its bounded pipeline cache on an ordinary stop.
+            if (!lost.signal.aborted) {
+                try {
+                    await webgpu.finish(id);
+                } catch (error) {
+                    lost.abort(error);
+                    if (!stopSignal.aborted) console.error("WebGPU cleanup failed", error);
+                }
+            }
+            unwatchDevice?.();
+            webgpu.close(id, !lost.signal.aborted);
+        }
     }
 }
 
 for (const card of document.querySelectorAll("[data-manifest]")) {
-    const start = card.querySelector("[data-start]");
-    const stop = card.querySelector("[data-stop]");
-    const status = card.querySelector("[role=status]");
+    const toggle = card.querySelector("[data-toggle]");
     const poster = card.querySelector("img");
     const canvas = card.querySelector("canvas");
     const compare = card.querySelector("[data-compare]");
@@ -565,7 +646,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         canvas.hidden = true;
         source.href = option.dataset.source ?? "";
         source.hidden = !option.dataset.source;
-        status.textContent = "Ready";
+        showStatus(card, "Ready");
     });
     if (upload) {
         const original = poster.src;
@@ -589,40 +670,50 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         compare.textContent = poster.hidden ? "Show input" : "Show result";
     });
     if (!navigator.gpu) {
-        start.disabled = true;
-        status.textContent = "WebGPU is unavailable in this browser.";
+        toggle.disabled = true;
+        showStatus(card, "WebGPU is unavailable in this browser.");
         continue;
     }
-    start.addEventListener("click", async () => {
-        if (active) return;
-        const controller = new AbortController();
-        active = controller;
-        for (const button of document.querySelectorAll("[data-start]")) button.disabled = true;
-        if (upload) upload.disabled = true;
-        if (scene) scene.disabled = true;
-        stop.disabled = false;
-        try {
-            try {
-                await runDemo(card, controller.signal);
-            } catch (error) {
-                if (!(error instanceof WebGPUDeviceLost) || controller.signal.aborted) throw error;
-                await runDemo(card, controller.signal, true);
-            }
-        } catch (error) {
-            status.textContent = controller.signal.aborted ? "Stopped" : error.message;
-        } finally {
+    function setRunning(value) {
+        toggle.dataset.running = String(value);
+        toggle.textContent = value ? "Stop" : "Start";
+        if (upload) upload.disabled = value;
+        if (scene) scene.disabled = value;
+    }
+    toggle.addEventListener("click", () => {
+        if (active?.card === card) {
+            showStatus(card, "Stopping…", true);
+            active.controller.abort("Stopped");
             active = undefined;
-            if (upload) upload.disabled = false;
-            if (scene) scene.disabled = false;
-            stop.disabled = true;
-            for (const button of document.querySelectorAll("[data-start]")) button.disabled = false;
+            return;
         }
-    });
-    stop.addEventListener("click", () => {
-        stop.disabled = true;
-        status.textContent = "Stopping…";
-        active?.abort();
+        active?.controller.abort(active === running ? "Paused" : "Stopped");
+        const controller = new AbortController();
+        const request = { card, controller };
+        active = request;
+        setRunning(true);
+        if (running) showStatus(card, "Waiting for the previous demo…", true);
+        handoff = handoff.then(async () => {
+            try {
+                controller.signal.throwIfAborted();
+                running = request;
+                try {
+                    await runDemo(card, controller.signal);
+                } catch (error) {
+                    if (!(error instanceof WebGPUDeviceLost) || controller.signal.aborted) throw error;
+                    await runDemo(card, controller.signal, true);
+                }
+            } catch (error) {
+                if (active?.card !== card || active === request) {
+                    showStatus(card, controller.signal.aborted ? controller.signal.reason : error.message);
+                }
+            } finally {
+                if (running === request) running = undefined;
+                if (active === request) active = undefined;
+                if (active?.card !== card) setRunning(false);
+            }
+        });
     });
 }
 
-addEventListener("pagehide", () => active?.abort());
+addEventListener("pagehide", () => active?.controller.abort("Stopped"));
