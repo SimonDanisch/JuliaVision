@@ -2,7 +2,7 @@
 
 The Bonito export runs the Hikari studio logo scene, Neural LUT, Depth Anything
 V2, Open Image Denoise, UVDoc, and SAM 2.1 in the browser. The image demos show
-the input before processing. The Hikari studio renders at 512 × 512. Drag to orbit,
+the input before processing. All Hikari scenes render at 512 × 512. Drag to orbit,
 right-drag or Shift-drag to pan, and scroll or pinch to zoom. Reset camera or
 double-click to restore the studio view. Moving the camera restarts sampling.
 Hikari displays the first sample while setting up OIDN. Once the view settles,
@@ -27,9 +27,7 @@ output projection.
 The Hikari scene picker includes the Blackhole film's Schwarzschild medium.
 The camera traces through a real GRMHD snapshot, including light bending and
 Doppler shifts. The default camera stays outside the plasma volume.
-The Breeze scene traces the BOMEX cloud field at 864 × 300. The bundled
-Maelstrom still shows simulation frame 87, rendered in Hikari at 1280 × 720
-with 400 samples per pixel.
+The Breeze scene traces the BOMEX cloud field.
 
 ## Build and preview
 
@@ -61,8 +59,7 @@ Schwarzschild transport with a black background.
 
 For Breeze, pass `--breeze-volume FILE` with RayDemo's
 `Volumes/bomex_1024.nanovdb`. The capture preserves the original cloud density
-and camera. Pass `--maelstrom-still FILE` with a ray-traced Maelstrom PNG to
-include the gallery card. Both assets are published with the capture archive.
+and camera position.
 
 To include Qwen, pass `--qwen-checkpoint DIR` with the checkpoint, its
 safetensors index, `config.json`, `tokenizer.json`, and `LICENSE` from

@@ -2,7 +2,7 @@ module WebDemos
 
 using Bonito, ElectronCall, GeometryBasics, Mantle, PNGFiles
 include("page.jl")
-using .WebDemoPage: DEMO_CATALOG, HIKARI_GLTF_SCENES, export_page
+using .WebDemoPage: DEMO_CATALOG, HIKARI_GLTF_SCENES, HIKARI_RESOLUTION, export_page
 
 include("capture.jl")
 include("demos.jl")
@@ -31,7 +31,7 @@ end
 
 function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothing,
                blackhole_film=nothing, blackhole_snapshot=nothing,
-               breeze_volume=nothing, maelstrom_still=nothing, qwen_checkpoint=nothing)
+               breeze_volume=nothing, qwen_checkpoint=nothing)
     root = abspath(output)
     specs = DEMOS
     if sam2_export !== nothing
@@ -70,9 +70,6 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
         isdefined(@__MODULE__, :capture_qwen) || include("qwen_demo.jl")
         Base.invokelatest(capture_qwen, root, abspath(qwen_checkpoint))
     end
-    if maelstrom_still !== nothing && "hikari" in selected
-        cp(maelstrom_still, joinpath(root, "maelstrom.png"))
-    end
     return export_page(root; selected)
 end
 
@@ -82,7 +79,6 @@ function main(args)
     blackhole_film = nothing
     blackhole_snapshot = nothing
     breeze_volume = nothing
-    maelstrom_still = nothing
     qwen_checkpoint = nothing
     while !isempty(args) && startswith(first(args), "--")
         flag = popfirst!(args)
@@ -97,8 +93,6 @@ function main(args)
             blackhole_snapshot = popfirst!(args)
         elseif flag == "--breeze-volume"
             breeze_volume = popfirst!(args)
-        elseif flag == "--maelstrom-still"
-            maelstrom_still = popfirst!(args)
         elseif flag == "--qwen-checkpoint"
             qwen_checkpoint = popfirst!(args)
         else
@@ -108,7 +102,7 @@ function main(args)
     isempty(args) && error("Usage: julia --project=. DemoApp/web/build.jl [OPTIONS] OUTPUT [DEMO...]")
     output = popfirst!(args)
     build(output; selected=isempty(args) ? nothing : args, sam2_export, gltf_scenes,
-          blackhole_film, blackhole_snapshot, breeze_volume, maelstrom_still, qwen_checkpoint)
+          blackhole_film, blackhole_snapshot, breeze_volume, qwen_checkpoint)
 end
 
 end

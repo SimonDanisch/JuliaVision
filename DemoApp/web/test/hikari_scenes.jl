@@ -19,6 +19,8 @@ function smoke_hikari_scenes(url)
                 const pause = () => new Promise(resolve => setTimeout(resolve, 70));
                 const presets = Array.from(picker.options, option => option.value);
                 if (presets.length < 2) throw new Error('Expected a captured scene preset');
+                const viewport = card.querySelector('.hikari-image');
+                const width = viewport.clientWidth, height = viewport.clientHeight;
                 const frames = [];
                 const estimates = [];
                 const timings = [];
@@ -29,6 +31,10 @@ function smoke_hikari_scenes(url)
                     await poster.decode();
                     if (poster.hidden || !canvas.hidden || !poster.src.includes(id + '.png?')) {
                         throw new Error('Wrong preview for ' + id);
+                    }
+                    if (poster.naturalWidth !== 512 || poster.naturalHeight !== 512 ||
+                        viewport.clientWidth !== width || viewport.clientHeight !== height) {
+                        throw new Error(id + ' changes the shared viewport');
                     }
                     const {detail: description, resources: estimate} = picker.selectedOptions[0].dataset;
                     if (detail.textContent !== description || resources.textContent !== estimate || !estimate.includes('GPU heap')) {
@@ -47,7 +53,8 @@ function smoke_hikari_scenes(url)
                     while (stop.dataset.running === 'true' && (parseInt(status()) || 0) < 14 && Date.now() < end) await pause();
                     watch.disconnect();
                     if ((parseInt(status()) || 0) < 14 || canvas.hidden ||
-                        canvas.width !== poster.naturalWidth || canvas.height !== poster.naturalHeight) {
+                        canvas.width !== 512 || canvas.height !== 512 ||
+                        viewport.clientWidth !== width || viewport.clientHeight !== height) {
                         throw new Error(id + ' failed to render: ' + status());
                     }
                     for (const samples of [1, 4]) {
@@ -56,13 +63,12 @@ function smoke_hikari_scenes(url)
                     }
                     timings.push([id, stages.get('1 samples per pixel'), stages.get('4 samples per pixel')]);
                     frames.push(canvas.toDataURL());
-                    if (id === 'hikari-breeze') {
-                        const surface = card.querySelector('.image');
-                        surface.dispatchEvent(new WheelEvent('wheel', {deltaY:160, cancelable:true}));
+                    if (id === 'hikari-breeze' || id === 'hikari-maelstrom') {
+                        viewport.dispatchEvent(new WheelEvent('wheel', {deltaY:160, cancelable:true}));
                         const moveEnd = Date.now() + 30000;
                         while (status() !== '1 samples per pixel' && Date.now() < moveEnd) await pause();
                         if (status() !== '1 samples per pixel' || canvas.toDataURL() === frames.at(-1))
-                            throw new Error('Breeze did not respond to zoom');
+                            throw new Error(id + ' did not respond to zoom');
                     }
                     stop.click();
                     const stopEnd = Date.now() + 15000;
@@ -74,7 +80,7 @@ function smoke_hikari_scenes(url)
         """
         result = ElectronCall.@js win js
         @assert result[1] >= 2 && result[1] == result[2] == result[3]
-        println("All $(result[1]) Hikari scenes switched, rendered distinct frames at their preview resolution, and stopped")
+        println("All $(result[1]) Hikari scenes switched, rendered distinct 512 × 512 frames, and stopped")
         for (id, first_frame, denoised_frame) in result[4]
             println(id, " first=", round(first_frame / 1000; digits=2),
                     " s, denoised=", round(denoised_frame / 1000; digits=2), " s")

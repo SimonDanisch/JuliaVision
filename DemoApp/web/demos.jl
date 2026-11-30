@@ -38,9 +38,9 @@ end
 
 function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, target=STUDIO_TARGET,
                 fov=STUDIO_FOV, min_eye_radius=0f0, camera_exclusion_box=nothing,
-                resolution=512, max_depth=24, has_infinite_lights=false, sensor=nothing)
+                max_depth=24, has_infinite_lights=false, sensor=nothing)
     scene = scene_builder(device)
-    film, camera = studio_film(device, resolution; eye, target, fov)
+    film, camera = studio_film(device, HIKARI_RESOLUTION; eye, target, fov)
     integrator = Hikari.VolPath(; samples=1, max_depth)
     sensor === nothing || (integrator.sensor = sensor)
     denoiser = nothing

@@ -48,7 +48,7 @@ function breeze_demo(cloud::Hikari.NanoVDBMedium)
     target = Point3f(0, 0, extent[3])
     sensor = Hikari.PixelSensor(; iso=100, whitebalance=6500)
     run = (c, d) -> hikari(c, d; scene_builder=scene, eye, target, fov=31f0,
-        resolution=(864, 300), max_depth=100, has_infinite_lights=true, sensor,
+        max_depth=100, has_infinite_lights=true, sensor,
         camera_exclusion_box=(Tuple(lo), Tuple(hi)))
     return (; id="hikari-breeze", memory=768<<20, run)
 end

@@ -4,6 +4,7 @@ using Bonito
 using JSON3
 using SHA: sha256
 const D = Bonito.DOM
+const HIKARI_RESOLUTION = 512
 
 const HIKARI_GLTF_SCENES = (
     (; id="hikari-lantern", model="Lantern", title="Street lantern",
@@ -21,6 +22,9 @@ const HIKARI_SCENES = (
     (; id="hikari-breeze", title="Breeze · BOMEX clouds",
         detail="Path trace sunlight scattering through a cloud field from the BOMEX atmospheric simulation.",
         source="https://github.com/SimonDanisch/RayDemo/blob/ffd4d1fc99014306138ef3102e307a6329fc69f1/Volumes/cloud_bomex.jl"),
+    (; id="hikari-maelstrom", title="Maelstrom",
+        detail="Path trace a frozen Maelstrom.jl whirlpool with simulated foam, bubbles, and spray.",
+        source=""),
     (merge(s, (; source="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/$(s.model)"))
      for s in HIKARI_GLTF_SCENES)...,
 )
@@ -75,7 +79,7 @@ function card(demo)
     else
         D.div(D.img(; src=demo.poster, alt="$(demo.title) preview"),
               D.canvas(; hidden=true, Symbol("aria-label") => "$(demo.title) output");
-              class=segmentation ? "image segmentation" : "image")
+              class=camera ? "image hikari-image" : segmentation ? "image segmentation" : "image")
     end
     return D.article(
         D.header(D.h2(demo.title), D.p(demo.detail; Symbol("data-detail") => "")),
@@ -91,29 +95,19 @@ function card(demo)
         class="demo", id=demo.id, Symbol("data-manifest") => demo.manifest)
 end
 
-function maelstrom_card(still)
-    return D.article(
-        D.header(D.h2("Maelstrom"), D.p("A Hikari still from a Maelstrom.jl simulation of a whirlpool, with water and foam.")),
-        D.a(D.img(; src=still, alt="Path-traced turquoise whirlpool with white foam", loading="lazy");
-            class="image", href=still),
-        class="demo")
-end
-
-function page(demos, executor_file, features, still)
+function page(demos, executor_file, features)
     return Bonito.App(; title="JuliaVision · WebGPU demos") do session
         script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
         style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
         executor = Bonito.url(session, Bonito.Asset(executor_file))
         tokenizer = any(d -> d.id == "qwen", demos) ?
             Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "qwen-tokenizer.js"))) : ""
-        cards = collect(map(card, demos))
-        still === nothing || insert!(cards, 2, maelstrom_card(still))
         return D.main(
             D.link(; rel="stylesheet", href=style),
             D.nav(D.a("JuliaVision on GitHub"; href="https://github.com/SimonDanisch/JuliaVision")),
             D.header(D.h1("JuliaVision on WebGPU"),
                      D.p("Run Julia’s models and path tracer on your device.")),
-            D.section(cards...; class="demos", Symbol("aria-label") => "JuliaVision demos"),
+            D.section(map(card, demos)...; class="demos", Symbol("aria-label") => "JuliaVision demos"),
             D.script(""; type="module", src=script);
             Symbol("data-executor") => executor, Symbol("data-features") => join(features, ' '),
             Symbol("data-tokenizer") => tokenizer)
@@ -163,6 +157,13 @@ function capture_files(root, id)
     end
     preview = id == "qwen" ? nothing : "$poster?v=" * first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
     capture = JSON3.read(read(joinpath(root, manifest)))
+    if id == "hikari" || startswith(id, "hikari-")
+        for step in capture.steps
+            step.name == "frame" || continue
+            step.args.width == step.args.height == HIKARI_RESOLUTION ||
+                error("$id must use the shared $(HIKARI_RESOLUTION) × $(HIKARI_RESOLUTION) Hikari viewport")
+        end
+    end
     resources = resource_summary(root, manifest, capture.steps)
     return (; poster=preview, manifest, resources, features=String.(capture.features))
 end
@@ -188,11 +189,7 @@ function export_page(output; selected=nothing)
     end
     features = sort!(unique!([feature for demo in demos for asset in (demo, demo.scenes...)
                              for feature in asset.features]))
-    still_path = joinpath(root, "maelstrom.png")
-    still = if "hikari" in selected && isfile(still_path)
-        "maelstrom.png?v=" * first(bytes2hex(open(sha256, still_path)), 12)
-    end
-    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features, still);
+    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features);
         asset_server=Bonito.AssetFolder(root, root))
     return root
 end
