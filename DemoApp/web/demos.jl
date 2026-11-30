@@ -38,7 +38,8 @@ end
 
 function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, target=STUDIO_TARGET,
                 fov=STUDIO_FOV, min_eye_radius=0f0, camera_exclusion_box=nothing,
-                max_depth=24, has_infinite_lights=false, sensor=nothing)
+                max_depth=24, has_infinite_lights=false, sensor=nothing,
+                denoise_tilesize=HIKARI_RESOLUTION)
     scene = scene_builder(device)
     film, camera = studio_film(device, HIKARI_RESOLUTION; eye, target, fov)
     integrator = Hikari.VolPath(; samples=1, max_depth)
@@ -50,7 +51,7 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
         Hikari.finalize_film!(integrator, film)
         frame!(c, Hikari.postprocess!(film; wait=false); channels=4, samples=1)
 
-        denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=512)
+        denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=denoise_tilesize)
         filtered = similar(film.framebuffer)
         camera_ref = integrator.perrun.camera
         guide_camera = StudioGuideCamera(Mantle.storage(camera_ref))

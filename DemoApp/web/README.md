@@ -27,7 +27,8 @@ output projection.
 The Hikari scene picker includes the Blackhole film's Schwarzschild medium.
 The camera traces through a real GRMHD snapshot, including light bending and
 Doppler shifts. The default camera stays outside the plasma volume.
-The Breeze scene traces the BOMEX cloud field.
+The Breeze scene traces the BOMEX cloud field. The Maelstrom scene replays
+frame 144 of a whirlpool simulation, including foam, bubbles, and spray.
 
 ## Build and preview
 
@@ -60,6 +61,13 @@ Schwarzschild transport with a black background.
 For Breeze, pass `--breeze-volume FILE` with RayDemo's
 `Volumes/bomex_1024.nanovdb`. The capture preserves the original cloud density
 and camera position.
+
+For Maelstrom, pass `--maelstrom-frame DIR --maelstrom-mesher FILE` with the
+four NanoVDB fields from one saved simulation frame and the film project's
+`tools/nanosurface_mesh.jl`. The capture meshes the water at 20 cm and
+averages the whitewater fields to 5 cm voxels for the browser. It combines
+the whitewater scattering fields before capture and uses 256-pixel OIDN
+tiles. Both scenes are published with the capture archive.
 
 To include Qwen, pass `--qwen-checkpoint DIR` with the checkpoint, its
 safetensors index, `config.json`, `tokenizer.json`, and `LICENSE` from
