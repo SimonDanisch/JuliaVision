@@ -37,6 +37,22 @@ The capture puts each model under studio lighting and caps texture dimensions
 at 1024 pixels for browser memory. [Lantern](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Lantern) ·
 [Avocado](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Avocado)
 
+## Live GLB uploads
+
+The live viewer accepts self-contained glTF 2.0 binary files up to 32 MiB. It
+sends the file to the Julia session, imports the mesh and its materials with
+MeshIO and RayMakie, and traces it with WebGPU in the browser. Choose **Stop**
+to release the scene and open another file. The static Pages demo uses
+prebuilt scene captures.
+
+```julia
+include("DemoApp/web/live_gltf.jl")
+LiveGLTF.app()
+```
+
+In a Bonito session, return the app as the result. To open it from a Julia REPL,
+serve it with `Bonito.Server(LiveGLTF.app(), "127.0.0.1", 8080)`.
+
 SAM 2.1 uses the Tiny checkpoint at 512 pixels. Export it from the JuliaVision
 checkout, then supply the graph directory to the capture build.
 
