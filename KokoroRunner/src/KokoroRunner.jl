@@ -35,14 +35,18 @@ Upstream: https://github.com/hexgrad/kokoro — Apache-2.0.
 module KokoroRunner
 
 using Lava, DNNKernels, KernelAbstractions
-using Lava: @setup_workload, @compile_workload
+import Mantle
+using Mantle: @setup_workload, @compile_workload
 using LazyArtifacts
 using JSON3
-using DNNKernels: loadgraph, execute!, readsafetensors, toback, Model, call
+using DNNKernels: loadgraph, readsafetensors, toback, Model, call
 
 export Kokoro, speak, phonemize, pronounce!, voices, SAMPLERATE
 
 const KA = KernelAbstractions
+# Through DNNKernels rather than a direct dependency: this package already has
+# it, and `KernelInterface` is not in its Project.
+const KI = DNNKernels.KI
 
 """
     SAMPLERATE
@@ -55,14 +59,6 @@ audio at the wrong pitch, which sounds like a bad voice rather than a bug.
 const SAMPLERATE = 24000
 
 """
-    KERNELS_VERSION
-
-`DNNKernels.KERNELS_VERSION`, shared with every other model on this runtime so a
-kernel frozen by one is a hit for the rest. Bump it there, not here.
-"""
-const KERNELS_VERSION = DNNKernels.KERNELS_VERSION
-
-"""
     assetdir() -> String
 
 The exported graphs, weights, voice packs, phoneme vocabulary and G2P lexicon.
@@ -71,13 +67,13 @@ Downloaded on first use and cached across every environment on this machine.
 assetdir() = @artifact_str("kokoro")
 
 """
-    ready(; dir = assetdir()) -> Bool
+    ready() -> Bool
 
 Whether a usable export is installed. The workload and the tests both branch on
 this, because neither may fail on a machine that has not run the exporter.
 """
-ready(; dir::AbstractString = assetdir()) =
-    all(isfile(joinpath(dir, f)) for f in
+ready() =
+    all(isfile(joinpath(assetdir(), f)) for f in
         ("kokorotext.json", "kokorovoc.json", "weights.safetensors",
          "vocab.json", "voices.safetensors"))
 
@@ -102,7 +98,7 @@ refsdir() = @artifact_str("kokoro-refs")
 include("g2p.jl")
 
 """
-    Kokoro(; backend = LavaBackend(), dir = assetdir()) -> Kokoro
+    Kokoro(; backend = Mantle.defaultbackend()) -> Kokoro
 
 Load the model. Holds device weights and a scratch slab, so build it once and
 keep it — the constructor is the expensive call, [`speak`](@ref) is not.
@@ -120,13 +116,23 @@ struct Kokoro{B,M,V}
     lexicon::Lexicon
 end
 
-function Kokoro(; backend = LavaBackend(), dir::AbstractString = assetdir())
-    ready(; dir) || throw(ArgumentError(
-        "Kokoro assets incomplete in $dir. Generate them with " *
-        "`uv run tools/export_kokoro.py` and `uv run tools/export_kokoro_assets.py`, " *
-        "then bind with `julia --project=. tools/make_artifacts.jl`."))
-    model = Model(dir, joinpath(dir, "weights.safetensors");
-                  backend, names = ["kokorotext", "kokorovoc"])
+function Kokoro(; backend = Mantle.defaultbackend())
+    dir = assetdir()
+    ready() || throw(ArgumentError(
+        "Kokoro: the `kokoro` artifact at $dir is incomplete, a packaging error (see JuliaVision's tools/README.md)."))
+    # The VOCODER's 794 ops as ONE submission outrun the driver's timeout once
+    # an utterance is long enough: at 323 frames RADV cancels the command stream
+    # ("The CS has been cancelled because the context is lost. This context is
+    # guilty of a hard recovery"), what comes back is garbage (`long/am_michael`
+    # correlated 0.0024 with its reference), and the next submission dies with
+    # VK_ERROR_DEVICE_LOST. It was a timeout and not a memory fault: the kernels
+    # are correct at that shape launched directly, no two live transients
+    # overlap, and synchronization validation reports no hazard. Mantle now cuts
+    # every recording by the device's submission budget, so nothing is asked
+    # for here.
+    model = Model(Dict(n => loadgraph(joinpath(dir, "$n.json"))
+                       for n in ("kokorotext", "kokorovoc")),
+                  readsafetensors(joinpath(dir, "weights.safetensors")); backend)
     raw = JSON3.read(read(joinpath(dir, "vocab.json"), String))
     # The keys are single characters; the values are the ids the embedding
     # indexes with directly (0-based — `embedding.default` adds the 1).
@@ -219,6 +225,73 @@ function align(duration::AbstractVector, speed::Real)
 end
 
 """
+    gather_align_kernel!(en, asr, d, t_en, idx)
+
+Both halves of the frame-level gather in one launch.
+
+`idx` is the per-frame token index [`align`](@ref) produces, so this is
+`en[j, c] = d[c, idx[j]]` and `asr[j, c] = t_en[idx[j], c]` — the duration
+model's expansion of `t` tokens into `f` frames.
+
+One kernel rather than two because `asr`'s 512 channels are a prefix of `en`'s
+640: the wider launch covers both and the narrower write is one predicate, which
+is cheaper than a second dispatch on a call that is already host-bound.
+
+`j` varies fastest so the writes are coalesced — both destinations have the frame
+axis first. The reads are not, and do not need to be: `idx` is a
+`repeat_interleave`, so consecutive lanes mostly share one `i`.
+
+**No `cpu = false`**, unlike the other kernels here, so this is the only copy of
+the gather for every backend. It replaced a host loop that main had just fixed a
+different way — a `gatherframes!` function barrier, to stop `dh[c, i, 1]` boxing
+a scalar per element because `speak` does not type what `call` returns. That
+diagnosis was right and the barrier worked; keeping both would have left two
+implementations of one gather to drift apart, which is the thing that must not
+happen.
+"""
+# Macro-free, over `KernelInterface`'s intrinsics. `@Const` was an identity
+# adaptor on this backend and drops; `n` is new, and carries the ndrange the
+# guard needs — the workgroup is 256 and `F * C1` need not be a multiple of it.
+function gather_align_kernel!(en, asr, d, t_en, idx, F::Int32, C2::Int32, n::Int32)
+    i = KI.get_global_id().x
+    i <= n || return nothing
+    g = i - 1
+    j = g % Int(F) + 1
+    c = g ÷ Int(F) + 1
+    @inbounds i2 = Int(idx[j])
+    @inbounds en[j, c, 1] = d[c, i2, 1]
+    @inbounds if c <= Int(C2)
+        asr[j, c, 1] = t_en[i2, c, 1]
+    end
+    return nothing
+end
+
+"""
+    gather_align!(dev, en, asr, d, t_en, idx) -> nothing
+
+Declare [`gather_align_kernel!`](@ref) over `size(en, 1) * size(en, 2)` elements
+and run it.
+
+One graph, planned, recorded, run and freed — [`Mantle.runonce!`](@ref) — rather
+than kept: every length this is called at is a NEW length, because `f` is the
+utterance's own frame count, so a cached plan would be one entry per utterance
+that is never replayed. The record costs about a millisecond against a `speak`
+that builds two model plans of its own for the same reason.
+
+`idx` is a device buffer of this utterance's alignment, and the caller owns it:
+`runonce!` does not wait, and the buffer has to outlive the submission.
+"""
+function gather_align!(dev, en, asr, d, t_en, idx)
+    f, c1 = size(en, 1), size(en, 2)
+    g = Mantle.Graph(dev)
+    Mantle.dispatch!(g, gather_align_kernel!,
+                     (en, asr, d, t_en, idx, Int32(f), Int32(size(asr, 2)),
+                      Int32(f * c1)), f * c1; group = 256, name = "gather_align")
+    Mantle.runonce!(g)
+    return nothing
+end
+
+"""
     speak(k, text; voice, speed, trim) -> Vector{Float32}
 
 Text -> 24 kHz mono audio. The whole path: [`phonemize`](@ref), tokenize, the
@@ -256,44 +329,38 @@ function speak(k::Kokoro; phonemes::AbstractString, voice::AbstractString = "af_
     idx = align(vec(Array(duration)), speed)
     f = length(idx)
 
-    # `en` is `d` transposed and gathered; `asr` is `t_en` gathered. Both on the
-    # host: the gather is `f` int reads and the graphs want contiguous inputs, so
-    # a device kernel here would buy nothing and cost an upload either way.
-    dh = Array(d)                                     # (640, t, 1)
-    teh = Array(t_en)                                 # (t, 512, 1)
-    en = Array{Float32}(undef, f, 640, 1)
-    asr = Array{Float32}(undef, f, 512, 1)
-    gatherframes!(en, asr, dh, teh, idx, f)
+    # `en` is `d` transposed and gathered; `asr` is `t_en` gathered, **on the
+    # device**. Only `duration` — `t` floats — has to reach the host, because the
+    # model decides its own output length and `f` is a launch dimension.
+    #
+    # A host loop is right about the bytes (the gather is `f` int reads, 0.83 MB
+    # round trip) and wrong about everything else, measured:
+    #
+    #   * `call` returns `Any`, so `dh`/`teh` were untyped and the inner loops
+    #     **boxed every element** — 166 660 of the utterance's 324 967 host
+    #     allocations, from two lines;
+    #   * three extra device syncs, on a call where the GPU is already idle 60% of
+    #     the time against SAM 2's 3%.
+    #
+    # The gather itself is `f * 1152` reads and the device does it in one launch.
+    #
+    # Into the VOCODER'S OWN inputs, at the addresses its plan was recorded
+    # against, so `call` below is handed back the arrays it already has and
+    # copies nothing into them. Two `KA.allocate`s of the same shape were 4.6 MB
+    # per utterance that nothing ever freed — Mantle frees on a verb and never
+    # from a finalizer — plus the copy `call` then made out of them.
+    ns = noise ? DNNKernels.RandomNoise() : DNNKernels.ZeroNoise()
+    voc = DNNKernels.recordedplan(k.model, "kokorovoc"; dims = (f = f,), noise = ns)
+    en, asr = voc.inputs[1], voc.inputs[2]
+    dev = Mantle.todevice(k.backend)
+    idxbuf = Mantle.Buffer(dev, Int32, (f,))
+    copyto!(Mantle.storage(idxbuf), idx)
+    gather_align!(dev, en, asr, d, t_en, idxbuf)
+    Mantle.free!(idxbuf)
 
-    audio, = call(k.model, "kokorovoc", toback(k.backend, en), toback(k.backend, asr),
-                  ref_s; dims = (f = f,),
-                  noise = noise ? DNNKernels.RandomNoise() : DNNKernels.ZeroNoise())
+    audio, = call(k.model, "kokorovoc", en, asr, ref_s; dims = (f = f,), noise = ns)
     out = Array(audio)
     trim ? trimsilence(out) : out
-end
-
-"""
-Copy the gathered frames, through a FUNCTION BARRIER.
-
-Written inline in `speak`, this loop allocated **2.7 MB per utterance** while
-writing into two arrays it had already allocated — which is impossible unless the
-element reads are boxing. They were: `dh`/`teh` come from `Array(d)` on values
-`speak` does not type, so `dh[c, i, 1]` was a dynamic `getindex` returning a
-boxed scalar, once per element, 640+512 times per frame.
-
-Taking them as arguments makes the method specialise on their concrete types and
-the loop compile to plain loads and stores. The eltypes are deliberately NOT
-asserted here — `d` is fp16 in some exports and fp32 in others, and the
-conversion on store is correct either way.
-"""
-function gatherframes!(en::Array{T,3}, asr::Array{T,3}, dh::AbstractArray{S,3},
-                       teh::AbstractArray{U,3}, idx, f::Int) where {T,S,U}
-    @inbounds for j in 1:f
-        i = idx[j]
-        for c in 1:640; en[j, c, 1] = dh[c, i, 1]; end
-        for c in 1:512; asr[j, c, 1] = teh[i, c, 1]; end
-    end
-    return nothing
 end
 
 """
@@ -310,14 +377,6 @@ function trimsilence(x::AbstractVector{Float32}; thresh::Real = 1e-3)
     x[a:b]
 end
 
-function __init__()
-    # Read the entries the workload froze. Recording stays off: a session that
-    # hits a kernel the workload missed should compile it and carry on, not
-    # quietly rewrite the frozen set under a version it was not built for.
-    Lava.use_frozen_kernels(KERNELS_VERSION)
-    return nothing
-end
-
 # ---------------------------------------------------------------- the workload
 #
 # Guarded on the assets and on a working device: precompilation must not fail on
@@ -326,13 +385,13 @@ end
 # The workload drives `speak` rather than the graphs directly, and that is the
 # whole point — SAM2Runner learned the expensive way that a workload running a
 # different path than the caller leaves the caller compiling on first use. The
-# measurement that matters is `Lava.frozen_stats().misses == 0` on a fresh
+# measurement that matters is `Lava.compile_stats().misses == 0` on a fresh
 # process, through this entry point.
 @setup_workload begin
     if ready()
         try
             k = Kokoro()
-            @compile_workload KERNELS_VERSION begin
+            @compile_workload begin
                 speak(k; phonemes = "hˈEllO", voice = "af_heart")
             end
         catch err

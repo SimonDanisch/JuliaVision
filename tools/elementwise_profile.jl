@@ -11,10 +11,10 @@ bucket has to come down, so the first job is to know what is in it.
 
 Two signals, one run, because they answer different halves:
 
-  * `Lava.with_dispatch_timing` — which *kernel* costs what. It is the arbiter:
+  * `Mantle.with_dispatch_timing` — which *kernel* costs what. It is the arbiter:
     isolated microbenchmarks in this project have three times shown a win the
     encode did not move at all.
-  * `DNNKernels.LAUNCH_PROBE` — which *launch site and shape* produced it. A grid
+  * `Diagnostics.launches` — which *launch site and shape* produced it. A grid
     of 64 workgroups on a 48-SM card leaves the device idle however good the
     kernel is, and that is invisible in a timing table.
 
@@ -23,6 +23,7 @@ launch whose grid cannot fill the device — the launches worth fixing first.
 """
 
 using SAM2Runner, DNNKernels, Lava, KernelAbstractions, Printf
+import Mantle
 const KA = KernelAbstractions
 
 # 48 SMs on the RTX 4000 Ada. A grid below this cannot occupy the card at all,
@@ -43,7 +44,7 @@ function bucketof(name)
 end
 
 function main()
-    backend = LavaBackend()
+    backend = Mantle.Device()
     @info "loading SAM 2.1"
     model = SAM2Runner.sam2model(; backend)
     img = KA.allocate(backend, Float32, 1024, 1024, 3, 1)
@@ -52,18 +53,19 @@ function main()
     # Warm up enough to raise the clock and compile every kernel, but NOT so long
     # that the allocator's state becomes the thing being measured — a 1.5 s
     # warm-up once flattered a replacement by 8x (see perf-plan.md).
-    DNNKernels.encode(model, img); KA.synchronize(backend)
-    DNNKernels.encode(model, img); KA.synchronize(backend)
+    encode(model, img); KA.synchronize(backend)
+    encode(model, img); KA.synchronize(backend)
 
     probe = Dict{Any,Any}()
     bprobe = Dict{Any,Any}()
-    DNNKernels.LAUNCH_PROBE[] = probe
+    # was `DNNKernels.LAUNCH_PROBE[]`, a module-level Ref; now a `Diagnostics` field
+    model.model.diag.launches = probe
     Lava.BROADCAST_PROBE[] = bprobe
-    report = Lava.with_dispatch_timing() do
-        DNNKernels.encode(model, img)
+    report = Mantle.with_dispatch_timing() do
+        encode(model, img)
         KA.synchronize(backend)
     end
-    DNNKernels.LAUNCH_PROBE[] = nothing
+    model.model.diag.launches = nothing
     Lava.BROADCAST_PROBE[] = nothing
 
     sort!(report; by = r -> -r.total_ns)

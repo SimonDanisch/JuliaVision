@@ -1,3 +1,13 @@
+# SUPERSEDED, and it does not load. It runs the interpreted path over a
+# `planslab` slab, and `planslab`/`Workspace`/`scratchfor`/`recordplan` went with
+# the declared path. The slab is not droppable here -- see the note below on why
+# the graph needs it -- so the replacement is not a smaller edit but the DECLARED
+# path, where `Mantle.Place` does the placement `planslab` did:
+# `DNNKernels.verifygraph` for the verification (`tools/two_route_parity.jl` was
+# the other answer here and went with the interpreted runner it compared against),
+# `tools/bench_all.jl` for the timing. It also reads a local `gen/` export tree
+# rather than the artifact, so it cannot run on a machine that has not run the
+# exporter. Kept for the measurements in its header.
 """
 RIFE 4.26: does an interpolated frame fit the editor's budget?
 
@@ -22,8 +32,8 @@ than a baked constant — the three calls differ only in one scalar buffer.
 """
 
 using DNNKernels, KernelAbstractions, Lava, Printf, Statistics
-using DNNKernels: loadgraph, execute!, readsafetensors, toback,
-                  planslab, fusableset, Workspace
+import Mantle
+using DNNKernels: loadgraph, execute!, readsafetensors, toback, fusableset, Workspace
 const KA = KernelAbstractions
 
 const DIR = normpath(joinpath(@__DIR__, "..", "gen", "graphs", "rife"))
@@ -49,9 +59,9 @@ function timed(f, backend; n = 9, reps = 3)
     # 30 warm-up calls, not 3. Measured on the neural LUT classifier: the first
     # call after the clock ramp took 2 834 ms and calls 2-24 ran 7-20 ms before
     # settling at ~2 ms from call 25 on. A short warm-up therefore measures the
-    # ramp, and a median over it lands anywhere in a 5x band — which is exactly
-    # the run-to-run "noise" this file used to report on the small graph. Costly
-    # only where a call is cheap, which is where it matters.
+    # ramp, and a median over it lands anywhere in a 5x band, which is what
+    # run-to-run "noise" on a small graph is. Costly only where a call is cheap,
+    # which is where it matters.
     for _ in 1:30; f(); end; KA.synchronize(backend)
     ts = Float64[]
     for _ in 1:n
@@ -64,7 +74,7 @@ function timed(f, backend; n = 9, reps = 3)
     median(ts)
 end
 
-backend = LavaBackend()
+backend = Mantle.Device()
 isdir(DIR) || error("no export at $DIR — run `uv run tools/export_rife.py`")
 
 # Through `Model`, not `loadgraph`: it runs the host-side preparation passes
@@ -72,7 +82,8 @@ isdir(DIR) || error("no export at $DIR — run `uv run tools/export_rife.py`")
 # skips them measures a graph nothing ships. Worth 366 -> 345 ops here, and
 # ~1.8x on Depth Anything; on this graph it is within noise, which is itself
 # worth knowing — the passes have nothing to fold in an fp32 leaky-ReLU network.
-model = Model(DIR, joinpath(DIR, "weights.safetensors"); names = ["rife"], backend)
+model = Model(Dict("rife" => loadgraph(joinpath(DIR, "rife.json"))),
+              readsafetensors(joinpath(DIR, "weights.safetensors")); backend)
 graph = model.graphs["rife"]
 weights = model.weights
 hw = readsafetensors(joinpath(DIR, "weights.safetensors"))
@@ -84,7 +95,7 @@ inputs = Dict{String,Any}("imgs" => imgs, "timestep" => tstep)
 
 plan = planslab(graph, (;))
 slab = KA.allocate(backend, UInt8, max(plan.bytes, 1))
-ws = Workspace(backend)
+ws = nothing
 lazy = fusableset(graph)
 
 wbytes = sum(length(v) * sizeof(eltype(v)) for v in values(hw))

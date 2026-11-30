@@ -23,6 +23,24 @@ few thousand products in fp16 instead drifts by percent, not ulps.
 @inline accum(::Type{Float16}) = Float32
 @inline accum(::Type{T}) where {T} = T
 
+"""
+    sqaccum(x)
+
+`abs2(x)` evaluated in [`accum`](@ref)`(typeof(x))`, not in `x`'s own precision.
+
+`sum(abs2, a; init = zero(Float32))` does NOT do this: the `init` sets the
+accumulator, but `abs2` has already run at the element's precision by the time
+the accumulator sees the result. For `Float16` that overflows above 256 — `300^2`
+is 90000 against a 65504 ceiling — so the sum is `Inf`, and in an RMS norm
+`rsqrt(Inf)` is 0 and the whole group returns zeros with nothing raised.
+
+A named function rather than `x -> abs2(A(x))`, for the same reason
+[`rsqrt_`](@ref) is one and also a harder one: a closure over `A` carries a
+`Type` field, which is not `isbits`, and passing it to a GPU reduction fails to
+compile. Computing the width from `typeof(x)` captures nothing.
+"""
+@inline sqaccum(x) = (y = accum(typeof(x))(x); y * y)
+
 @inline function conv2d(I, x, w, bias,
                         ::Val{SX}, ::Val{SY}, ::Val{PX}, ::Val{PY},
                         ::Val{DX}, ::Val{DY}, ::Val{GROUPS}) where {SX,SY,PX,PY,DX,DY,GROUPS}
@@ -57,10 +75,8 @@ Whether this convolution is the 1x1 case that is a plain GEMM: unit kernel, unit
 stride, no padding, no dilation, one group. `convolution!` routes those straight
 to `matmul!`, with no `im2col` and no scatter.
 
-A question about the *problem*, and nothing else. It used to begin with
-`CONV_1X1_GEMM[] &&`, so with the switch off a 1x1 convolution reported that it
-was not one (`kernel-library-review.md` finding 7); the switch was settled and is
-gone (finding 3, tier two).
+A question about the *problem*, and nothing else: a 1x1 convolution is one
+whatever a kernel-selection flag says.
 
 A 1x1 kernel at stride 1 with no padding is a matrix multiply and nothing else.
 `im2col` exists to gather each output pixel's receptive field into a row; when
@@ -109,7 +125,7 @@ function convolution!(ctx, out, x, w, bias, stride, padding, dilation, groups;
     # means nothing.
     #
     # This entry point is NOT that kernel. The branches below reach
-    # `conv_coopmat_plan` and from there `Lava.coopmat_gemm!`, which exists
+    # `conv_coopmat_plan` and from there `Mantle.coopmat_gemm!`, which exists
     # only on Lava. Only the fallthrough is backend-independent.
     s = (stride[1], stride[2])
     p = (padding[1], padding[2])
@@ -119,7 +135,7 @@ function convolution!(ctx, out, x, w, bias, stride, padding, dilation, groups;
         # `onebyone`. Checked before the coopmat path because it is the same
         # product with two passes removed.
         cmplan = conv_coopmat_plan(ctx.dev, out, x, w)
-        if ctx.ws !== nothing && onebyone(w, stride, padding, dilation, groups) &&
+        if onebyone(w, stride, padding, dilation, groups) &&
            cmplan isa ConvCoopMatPlan
             Wi, Hi, Cin, Nb = size(x)
             Cout = size(w, 4)
@@ -217,16 +233,74 @@ interleave — the pixel-shuffle identity. SAM 2's mask decoder upsamples with t
 of these, and they were **3.73 ms of an 8.44 ms decode**, 44%, because the
 gather kernel below computes each output element from scratch with no reuse.
 
-Like [`onebyone`](@ref) this asks about the problem only. It used to begin with
-`CONVT_GEMM[] &&` — and, because the `const` sat between this docstring and the
-function, the prose was attached to the *switch*, so `?shufflecase` answered
-nothing. Deleting the settled switch (review finding 3) put the docstring back on
+Like [`onebyone`](@ref) this asks about the problem only, so the docstring is
+on
 the function it describes.
 """
 @inline shufflecase(w, stride, padding, dilation, outpad, groups) =
     groups == 1 && length(stride) == 2 &&
     all(==(1), dilation) && all(==(0), padding) && all(==(0), outpad) &&
     size(w, 1) == stride[1] && size(w, 2) == stride[2]
+
+"""
+    phasecase(w, stride, padding, dilation, outpad, groups) -> Bool
+
+Whether a **1-D** transposed convolution can be done as one ordinary convolution
+plus an interleave — the OVERLAPPING generalisation of [`shufflecase`](@ref).
+
+`shufflecase` needs `K == S`, so each output position comes from exactly one
+input. Every upsampler in the HiFi-GAN family — Kokoro's iSTFTNet included —
+uses `K == 2S` with `P == S/2` instead, so neighbouring receptive fields overlap
+by half and `shufflecase` refuses. Those calls fell to `convtranspose2d`, one
+thread per output element with no reuse, and on Kokoro that is **137 ms of a
+217 ms utterance**: 0.019 and 0.032 TF/s where an ordinary convolution of the
+same arithmetic runs at 8-20.
+
+The decomposition holds for any `K`, `S`, `P`. Writing `t = o + P`, `d = t % S`,
+`q = t ÷ S` and `j = q - i`, the defining sum
+
+    out[o, co] = Σ_i Σ_k x[i, ci] W[k, co, ci]        over  i*S - P + k == o
+
+becomes, for each phase `d` independently,
+
+    out[q*S + d - P, co] = Σ_j Σ_ci x[q - j, ci] W[d + j*S, co, ci]
+
+which is an ordinary correlation of `x` with a phase-sliced kernel of length
+`J = cld(K - d, S)`. Stack the `S` phases along the output-channel axis and it is
+ONE convolution producing `S*C_out` channels, then an interleave — the same
+pixel-shuffle identity `shufflecase` uses, one step more general.
+
+Both axes, so 1-D falls out as `Sy = Ky = 1, Py = 0`. RIFE's flow decoder has
+**seven** of these at `K = 4, S = 2, P = 1` — the same overlap one dimension up —
+and they were 63.0 ms of a 170 ms interpolation at 0.24 TF/s.
+"""
+@inline phasecase(w, stride, padding, dilation, outpad, groups) =
+    groups == 1 && length(stride) == 2 &&
+    all(==(1), dilation) && all(==(0), outpad) &&
+    (stride[1] > 1 || stride[2] > 1) &&
+    size(w, 1) >= stride[1] && size(w, 2) >= stride[2]
+
+"""
+Interleave the `S` phases of [`phasecase`](@ref)'s convolution into the output.
+
+`y` is `(Q, 1, S*C_out, 1)`; element `(q, d, co)` belongs at output position
+`q*S + d - P`. Written from the output's point of view so consecutive threads
+write consecutive addresses, and positions whose `q` fell outside the convolution
+are zero — they are the ones the padding removed.
+"""
+@inline function phaseout(I, Y, bias, ::Val{SX}, ::Val{SY}, ::Val{PX}, ::Val{PY},
+                          QX::Int32, QY::Int32) where {SX,SY,PX,PY}
+    ox, oy, co, n = I
+    @inbounds begin
+        dx, qx = Mantle.splitidx(ox - 1 + PX, Val(SX))
+        dy, qy = Mantle.splitidx(oy - 1 + PY, Val(SY))
+        inside = qx >= 0 && qx < Int(QX) && qy >= 0 && qy < Int(QY)
+        # `dx + SX*(dy + SY*(co-1))` is the phase stacking the weight build uses.
+        v = inside ? Y[1 + qx, 1 + qy, 1 + dx + SX * (dy + SY * (co - 1)), 1] :
+                     zero(eltype(Y))
+        bias === nothing ? v : v + bias[co]
+    end
+end
 
 """
 Scatter the GEMM's `(H*W, S*S*C_out)` result into `(S*H, S*W, C_out)`.
@@ -239,8 +313,8 @@ write consecutive addresses; the gather side is strided but it is a read.
     @inbounds begin
         # `splitidx` returns (remainder, quotient) in that order — the sub-pixel
         # offset first, the input coordinate second.
-        dx, i = Lava.splitidx(ox - 1, Val(SX))
-        dy, j = Lava.splitidx(oy - 1, Val(SY))
+        dx, i = Mantle.splitidx(ox - 1, Val(SX))
+        dy, j = Mantle.splitidx(oy - 1, Val(SY))
         v = P[1 + i + j * Int(W), 1 + dx + SX * (dy + SY * (co - 1))]
         # `launch!` is a map: return the element, it does the store.
         bias === nothing ? v : v + bias[co]
@@ -268,13 +342,21 @@ function convolutiontranspose!(ctx, out, x, w, bias, stride, padding, dilation, 
     # takes it. Only the GEMM+shuffle path cannot: it assumes the receptive
     # fields tile the output exactly, and `shufflecase` already tests for that.
     #
-    # This used to refuse outright. Kokoro's iSTFTNet upsampler uses
-    # `output_padding = 1`, and the refusal was the last thing between the port
-    # and audio.
-    # The non-overlapping case is a GEMM; everything else is the gather below.
+    # `output_padding` is admitted, not refused: Kokoro's iSTFTNet upsampler
+    # uses `output_padding = 1`. The non-overlapping case is a GEMM; everything
+    # else is the gather below.
     # `size(x, 4) == 1` because the flatten fuses `W` and `H`, which are only
     # adjacent in memory within one batch element.
-    if groups == 1 && ctx.ws !== nothing && size(x, 4) == 1 &&
+    # The overlapping 1-D case: one ordinary convolution over `S` stacked phases,
+    # then an interleave. Checked before `shufflecase` only in the sense that it
+    # is the more general test; `shufflecase`'s `K == S` shapes are left to it
+    # because its GEMM needs no phase weight and no padding.
+    if size(x, 4) == 1 &&
+       !shufflecase(w, stride, padding, dilation, outpad, groups) &&
+       phasecase(w, stride, padding, dilation, outpad, groups)
+        return convolutiontranspose_phase!(ctx, out, x, w, bias, stride, padding)
+    end
+    if groups == 1 && size(x, 4) == 1 &&
        shufflecase(w, stride, padding, dilation, outpad, groups)
         Wi, Hi, Ci, _ = size(x)
         KX, KY, Co, _ = size(w)
@@ -291,6 +373,61 @@ function convolutiontranspose!(ctx, out, x, w, bias, stride, padding, dilation, 
     launch!(ctx, convtranspose2d, out, x, w, bias,
             Val(stride[1]), Val(stride[2]), Val(padding[1]), Val(padding[2]),
             Val(dilation[1]), Val(dilation[2]), Val(groups))
+end
+
+"""
+    convolutiontranspose_phase!(ctx, out, x, w, bias, stride, padding)
+
+[`phasecase`](@ref)'s decomposition: build the phase-sliced weight, run ONE
+ordinary convolution producing `S*C_out` channels, interleave.
+
+`w` is `(K, 1, C_out, C_in)` — torch stores a transposed weight `C_in`-major and
+the reversed layout puts `C_in` last. The phase weight is
+`Wp[J-j, 1, d + S*(co-1), ci] = w[d + j*S + 1, 1, co, ci]`, zero where
+`d + j*S >= K`. The `J-j` rather than `j+1` is the flip that turns the
+correlation `convolution!` computes into the `x[q - j]` this needs; getting it
+backwards produces audio that is still speech-shaped, which is why the test
+compares against the gather kernel elementwise rather than by ear.
+
+The weight is rebuilt per call. It is a graph constant and belongs at load time
+(`hoistpermutes` territory), exactly as the note on `shufflecase`'s `wm` says;
+`S*J` slice copies of `(C_out, C_in)` is 5.2 MB on Kokoro's largest, against
+the 72 ms the gather path spends.
+"""
+function convolutiontranspose_phase!(ctx, out, x, w, bias, stride, padding)
+    SX, SY = stride[1], stride[2]
+    PX, PY = padding[1], padding[2]
+    KX, KY, Cout, Cin = size(w, 1), size(w, 2), size(w, 3), size(w, 4)
+    MX, MY = size(x, 1), size(x, 2)
+    JX, JY = cld(KX, SX), cld(KY, SY)
+    T = eltype(out)
+
+    # `(KW, KH, C_in, C_out)` is what `convolution!` wants, and a TRANSPOSED
+    # weight arrives `(KW, KH, C_out, C_in)` — torch stores it `C_in`-major. The
+    # permute is once for the whole weight rather than once per phase slice;
+    # building `Wp` the other way round silently computes a different product and
+    # still returns speech-shaped audio, which is why the test diffs against the
+    # gather kernel elementwise.
+    wp = permutedims(w, (1, 2, 4, 3))                 # (KX, KY, C_in, C_out)
+    NP = SX * SY
+    Wp = scratch!(ctx, T, JX, JY, Cin, NP * Cout)
+    fill!(Wp, zero(T))
+    for jx in 0:(JX - 1), jy in 0:(JY - 1), dx in 0:(SX - 1), dy in 0:(SY - 1)
+        kx, ky = dx + jx * SX, dy + jy * SY
+        (kx < KX && ky < KY) || continue
+        # `JX - jx` is the flip; `dx + SX*(dy + SY*(co-1))` is the phase stacking
+        # `phaseout` reads back, so the two must be written together.
+        c0 = 1 + dx + SX * dy
+        copyto!(view(Wp, JX - jx, JY - jy, :, c0:NP:(c0 + NP * (Cout - 1))),
+                view(wp, kx + 1, ky + 1, :, :))
+    end
+
+    QX, QY = MX + JX - 1, MY + JY - 1   # `padding = J-1` on both sides, stride 1
+    Y = scratch!(ctx, T, QX, QY, NP * Cout, 1)
+    convolution!(ctx, Y, x, Wp, nothing, [1, 1], [JX - 1, JY - 1], [1, 1], 1)
+    launch!(ctx, phaseout, out, Y, bias, Val(SX), Val(SY), Val(PX), Val(PY),
+            Int32(QX), Int32(QY))
+    out
 end
 
 """One thread per output element, no reuse. Kept for grouped convolutions and as
@@ -334,6 +471,49 @@ Layout `(x, c, n)`; weight reversed `(C_out, C_in÷groups, K)` = `(kx, ci, co)`.
             end
         end
         acc
+    end
+end
+
+"""
+3-D convolution, one output element per thread, for `mapbody!`. `aten::convolution`
+tells the ranks apart only by the length of its stride tuple, so this is reached
+from the same `emitop!` as the 1-D and 2-D forms.
+
+Layout `(x, y, z, c, n)`; weight reversed `(kx, ky, kz, ci, co)`. `f` is the
+activation a fold attached (`actfn`), `identity` when there is none.
+
+Direct and scalar: TRELLIS.2's sparse-structure decoder, the one graph with 3-D
+convolutions, runs once per generation, twenty 3x3x3 layers of at most 512
+channels on a 16^3 to 64^3 grid.
+"""
+@inline function conv3d(I, f::F, x, w, bias, ::Val{S}, ::Val{P}, ::Val{D},
+                        ::Val{GROUPS}) where {F,S,P,D,GROUPS}
+    ox, oy, oz, co, n = I
+    @inbounds begin
+        KX, KY, KZ, CIN = size(w, 1), size(w, 2), size(w, 3), size(w, 4)
+        A = accum(eltype(x))
+        acc = bias === nothing ? zero(A) : A(bias[co])
+        g = GROUPS == 1 ? 0 : (co - 1) ÷ (size(w, 5) ÷ GROUPS)
+        bx = (ox - 1) * S[1] - P[1]
+        by = (oy - 1) * S[2] - P[2]
+        bz = (oz - 1) * S[3] - P[3]
+        for ci in 1:CIN
+            xc = g * CIN + ci
+            for kz in 1:KZ
+                iz = bz + (kz - 1) * D[3] + 1
+                (iz < 1 || iz > size(x, 3)) && continue
+                for ky in 1:KY
+                    iy = by + (ky - 1) * D[2] + 1
+                    (iy < 1 || iy > size(x, 2)) && continue
+                    for kx in 1:KX
+                        ix = bx + (kx - 1) * D[1] + 1
+                        (ix < 1 || ix > size(x, 1)) && continue
+                        acc = muladd(A(x[ix, iy, iz, xc, n]), A(w[kx, ky, kz, ci, co]), acc)
+                    end
+                end
+            end
+        end
+        f(acc)
     end
 end
 

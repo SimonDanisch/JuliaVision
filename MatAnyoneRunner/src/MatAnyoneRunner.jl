@@ -5,12 +5,6 @@ The same treatment as `SAM2Runner`, for the propagator half of the matte: run a
 real propagation during precompilation so both the Julia specialisation and the
 SPIR-V are paid once, at `Pkg.precompile`.
 
-Deliberately sharing `DNNKernels.KERNELS_VERSION` with every other model on this
-runtime. The two networks overlap heavily — every elementwise op is the same
-`Lava` broadcast kernel, every reduction the same AcceleratedKernels one — so a
-kernel frozen by whichever workload runs first is a hit for the other. Versioned
-per package they would each freeze their own copy of the same bytes.
-
 The workload drives `step!` rather than `matte`, and drives it in the order the
 editor does: a mask-ingest step, then the re-runs that settle the memory bank,
 then a plain propagation step. Those are three *different* graphs
@@ -21,11 +15,18 @@ at ~33 s per uncached kernel is the whole problem back again.
 module MatAnyoneRunner
 
 using Lava, DNNKernels, KernelAbstractions
+import Mantle
 # The propagator reads the editor's frames, which are `Matrix{RGB{N0f8}}`.
 using ColorTypes: red, green, blue
-using Lava: @setup_workload, @compile_workload
+using Mantle: @setup_workload, @compile_workload
 using LazyArtifacts
-using DNNKernels: Model, initstate, step!, toback, loadgraph, readsafetensors
+# The graph model stays generic; clip state and its memory bank belong here.
+using DNNKernels: Model, loadgraph, readsafetensors, accum, call, launch!, materialize, toback
+const M = Mantle
+const KI = DNNKernels.KI
+
+include("memory.jl")
+include("driver.jl")
 
 export matanyonemodel, runmatanyone, matanyonepropagator
 export matanyonegraph, matanyoneweights, matanyonerefs, matanyonemanifest
@@ -35,13 +36,6 @@ const KA = KernelAbstractions
 # Through DNNKernels rather than as a direct dependency, the same way the
 # parity test reaches it: one JSON3 on the runtime, not two.
 const JSON3 = DNNKernels.JSON3
-
-"""
-    KERNELS_VERSION
-
-`DNNKernels.KERNELS_VERSION`, shared with every other model. Bump it there.
-"""
-const KERNELS_VERSION = DNNKernels.KERNELS_VERSION
 
 """
     artifactdir() -> String
@@ -85,27 +79,33 @@ sits beside `sam2-large`. `tools/make_artifacts.jl` deliberately keeps reference
 tensors out of a model's own tarball, because someone matting a clip should not
 download the test fixtures.
 
-Not bound yet, and that is the point of this function existing. The parity test
-used to reach these through a walk up the filesystem for a `gen/` tree, which
-meant it ran on the machine that generated them and silently skipped everywhere
-else — so the one check that catches a kernel which is fast and subtly wrong was
-invisible on every machine that could have disagreed. Throwing here names the
-missing artifact instead.
+**Bound, and downloadable** — `matanyone-refs` in this package's
+`Artifacts.toml`, from the `assets-v1` release.
+
+Reached as an artifact and not by walking the filesystem for a `gen/` tree: that
+runs on the machine that generated them and silently skips everywhere else, so
+the one check that catches a kernel which is fast and subtly wrong is invisible
+on every machine that could disagree. Throwing here names the missing artifact
+instead.
+
+If `matanyoneprecisions()` comes back empty, the artifact is bound but not yet
+*installed*: the download is one call away and it is worth retrying, because a
+single transient failure looks exactly like an unbound artifact from the
+outside.
+
+    using Pkg
+    Pkg.Artifacts.ensure_artifact_installed("matanyone-refs",
+        joinpath(pkgdir(MatAnyoneRunner), "Artifacts.toml"))
 """
 function refsdir()
     toml = joinpath(dirname(@__DIR__), "Artifacts.toml")
     h = artifact_hash("matanyone-refs", toml)
     h === nothing && error("""
-        the `matanyone-refs` artifact is not bound in $toml.
-        The layer-by-layer PyTorch parity test needs refs-<precision>.safetensors,
-        refs_manifest-<precision>.json and graphs/aten-<precision>/, none of which
-        ship in the `matanyone` model artifact. Re-export and bind them:
-            uv run tools/dump_refs.py --precision autocast --max-size 128
-            uv run tools/dump_refs.py --precision fp32     --max-size 128
-            julia --project=. tools/make_artifacts.jl matanyone-refs""")
+        the `matanyone-refs` artifact is not bound in $toml. The layer-by-layer
+        PyTorch parity test needs it, a packaging error (see JuliaVision's tools/README.md).""")
     artifact_exists(h) || error("""
         `matanyone-refs` is bound but not installed, and its download failed.
-        Check the URL in $toml resolves, or re-bind from a local export.""")
+        Check that the URL in $toml resolves.""")
     return artifact_path(h)
 end
 
@@ -125,8 +125,8 @@ which is what kept a broken download invisible the last time this existed.
 function weightpath()
     p = joinpath(artifactdir(), "weights.safetensors")
     isfile(p) || error("""
-        no weights.safetensors in the `matanyone` artifact ($(artifactdir())).
-        Re-export and re-bind: `julia --project=. tools/make_artifacts.jl matanyone`.""")
+        no weights.safetensors in the `matanyone` artifact ($(artifactdir())),
+        a packaging error (see JuliaVision's tools/README.md).""")
     return p
 end
 
@@ -141,7 +141,7 @@ end
 # already use.
 
 """
-    matanyoneprecisions(; dir = refsdir()) -> Vector{String}
+    matanyoneprecisions() -> Vector{String}
 
 Which precisions have reference activations installed — a subset of
 `("autocast", "fp32")`, and **empty** when the `matanyone-refs` artifact is not
@@ -169,9 +169,9 @@ this session demonstrated twice: `pipeline_exec_stats` hid a genuine
 `ConstructionBase` failure behind `catch ex; @debug; return nothing` and it read
 as "the AMD driver reports no statistics" for hours.
 
-The specific harm of the version this replaces: an unbound artifact and a
-*corrupt* one were indistinguishable, and so was a typo in this file. Testing the
-two conditions directly means the only way to get `nothing` is the one intended.
+Under a `catch`, an unbound artifact, a *corrupt* one and a typo in this file
+are indistinguishable. Testing the two conditions directly means the only way to
+get `nothing` is the one intended.
 """
 function refsdir_or_nothing()
     toml = joinpath(dirname(@__DIR__), "Artifacts.toml")
@@ -182,68 +182,86 @@ function refsdir_or_nothing()
 end
 
 """
-    matanyonerefs(precision; dir = refsdir()) -> Dict
+    matanyonerefs(precision) -> Dict
 
 The PyTorch reference activations for one precision.
 """
-function matanyonerefs(precision::AbstractString; dir::AbstractString = refsdir())
+function matanyonerefs(precision::AbstractString)
+    dir = refsdir()
     p = joinpath(dir, "refs-$precision.safetensors")
     isfile(p) || throw(ArgumentError("MatAnyone references not found at $p"))
     return readsafetensors(p)
 end
 
 """
-    matanyonemanifest(precision; dir = refsdir()) -> Any
+    matanyonemanifest(precision) -> Any
 
 The manifest beside the references — resolution and per-tensor metadata.
 """
-function matanyonemanifest(precision::AbstractString; dir::AbstractString = refsdir())
+function matanyonemanifest(precision::AbstractString)
+    dir = refsdir()
     p = joinpath(dir, "refs_manifest-$precision.json")
     isfile(p) || throw(ArgumentError("MatAnyone reference manifest not found at $p"))
     return JSON3.read(read(p, String))
 end
 
 """
-    matanyonegraph(name, precision; dir = refsdir()) -> Graph
+    matanyonegraph(name, precision) -> Graph
 
 One exported ATen graph at one precision. These travel with the references
 rather than with the model, because the autocast/fp32 split exists to *localise a
 fault* and only the tests read it.
 """
-function matanyonegraph(name::AbstractString, precision::AbstractString;
-                        dir::AbstractString = refsdir())
-    p = joinpath(dir, "graphs", "aten-$precision", "$name.json")
+function matanyonegraph(name::AbstractString, precision::AbstractString)
+    p = joinpath(refsdir(), "graphs", "aten-$precision", "$name.json")
     isfile(p) || throw(ArgumentError(
         "MatAnyone graph `$name` at precision `$precision` not found at $p"))
     return loadgraph(p)
 end
 
 """
-    matanyoneweights(; dir = artifactdir()) -> Dict
+    matanyoneweights() -> Dict
 
 The exported state dict, keyed the way the graph's `:weight` buffers name it.
 """
-matanyoneweights(; dir::AbstractString = artifactdir()) =
-    readsafetensors(joinpath(dir, "weights.safetensors"))
+matanyoneweights() =
+    readsafetensors(joinpath(artifactdir(), "weights.safetensors"))
 
 """
-    ready(; dir = assetdir()) -> Bool
+    ready() -> Bool
 
 Whether the model assets are installed. Says nothing about the references, which
 are a separate artifact — ask [`matanyoneprecisions`](@ref) for those.
 """
-ready(; dir::AbstractString = assetdir()) = isfile(joinpath(dir, "encode_image.json"))
+ready() = isfile(joinpath(assetdir(), "encode_image.json"))
 
 """
-    matanyonemodel(; backend, dir, weights) -> Model
+    GRAPHS
+
+The eight graphs `step!` drives. Here and not as a default in `DNNKernels`,
+which would put this model's graph names in the generic runtime.
+"""
+const GRAPHS = ("encode_image", "transform_key", "encode_mask_deep",
+                "encode_mask_shallow", "pixel_fusion", "pred_uncertainty",
+                "segment", "readout_query")
+
+"""
+    matanyonegraphs() -> Dict{String,Graph}
+
+The eight graphs, keyed the way `Model` and `step!` name them. `Model` takes
+loaded objects, so reading them is this package's job; the weights are
+[`matanyoneweights`](@ref).
+"""
+matanyonegraphs() = Dict(n => loadgraph(joinpath(assetdir(), "$n.json")) for n in GRAPHS)
+
+"""
+    matanyonemodel(; backend) -> Model
 
 Load the propagator. Separate from the workload body so the loading is not what
 gets cached.
 """
-function matanyonemodel(; backend = LavaBackend(),
-                        dir::AbstractString = assetdir(),
-                        weights::AbstractString = weightpath())
-    return Model(dir, weights; backend)
+function matanyonemodel(; backend = Mantle.defaultbackend())
+    return Model(matanyonegraphs(), matanyoneweights(); backend)
 end
 
 """
@@ -251,7 +269,7 @@ end
 
 Seed on `image` with `mask`, settle, then propagate one more frame — the exact
 sequence the editor's matte tool performs, and therefore the one whose kernels
-have to be frozen.
+have to be precompiled.
 
 `image` is `(W, H, 3, 1)` in 0..1 on the model's backend and `W`, `H` must be
 multiples of 16 (the encoder downsamples by 16 and `initstate` sizes the memory
@@ -281,7 +299,109 @@ The encoder downsamples by 16, so both extents must be multiples of it.
 padto16(n::Integer) = ((Int(n) + 15) ÷ 16) * 16
 
 """
-    matanyonepropagator(; graphdir, weights, backend, warmup = 10) -> f
+    propagatematte(model, backend, frames, seeds, warmup; progress = nothing) -> Array{UInt8,3}
+
+`frames` matted by `model`, seeded by the masks in `seeds` (frame index => mask).
+Frames before the first seed come back transparent — the memory bank has nothing
+to propagate from yet.
+
+Named rather than the body of `matanyonepropagator`'s closure so `model` and
+`backend` arrive as arguments: a closure over a `Ref{Any}` backend would make
+every `KA.allocate` below a dynamic dispatch.
+"""
+function propagatematte(model, backend, frames, seeds, warmup::Int; progress = nothing)
+    n = length(frames)
+    w, h = size(frames[1])
+    W, H = padto16(w), padto16(h)
+    img = KA.allocate(backend, Float32, W, H, 3, 1)
+    host = zeros(Float32, W, H, 3, 1)
+    maskhost = zeros(Float32, W, H)
+    state = initstate(model, W, H)
+    out = zeros(UInt8, w, h, n)
+    # One device buffer per frame, downloaded once at the end. `collect`ing
+    # each frame's alpha as it came cost a full queue drain per frame — the
+    # host waits for the GPU, then the GPU waits for the host to ask for the
+    # next frame, and neither overlaps. Device-to-device copies do not
+    # synchronise, so the pipeline stays full.
+    planes = [KA.allocate(backend, Float32, W, H) for _ in 1:n]
+    got = falses(n)
+    order = sort!(collect(keys(seeds)))
+    isempty(order) && return out
+    first = order[1]
+
+    for k in 1:n
+        # pad by edge replication rather than zeros: a black border reads as
+        # background the model has to explain away, and it leaks into the
+        # matte at the frame edge
+        frame = frames[k]
+        @inbounds for j in 1:H, i in 1:W
+            c = frame[min(i, w), min(j, h)]
+            host[i, j, 1, 1] = Float32(red(c))
+            host[i, j, 2, 1] = Float32(green(c))
+            host[i, j, 3, 1] = Float32(blue(c))
+        end
+        copyto!(img, host)
+
+        alpha = if haskey(seeds, k)
+            m = seeds[k]
+            fill!(maskhost, 0.0f0)
+            @inbounds for j in 1:min(h, H), i in 1:min(w, W)
+                # 0..255, NOT 0..1: the reference mask the model was
+                # validated against is `(0.0, 255.0)`, and a 0/1 mask is 255x
+                # too faint to register — it produces an all-zero matte with
+                # no error anywhere, which is the whole difficulty of this bug.
+                maskhost[i, j] = m[i, j] > 0x7f ? 255.0f0 : 0.0f0
+            end
+            dev = KA.allocate(backend, Float32, W, H)
+            copyto!(dev, maskhost)
+            # Mask ingest is its own step, WITHOUT `firstframe`. The two
+            # together hit a path where `State`'s `lastpixfeat`/`lastmskvalue`
+            # are still `nothing` and reach a broadcast, which fails to
+            # compile ("call to jl_f_throw_methoderror" inside
+            # `lava_broadcast_flat!`). The verified driver order is
+            # ingest-then-run, so do that.
+            # `firstframe` on the FIRST mark only: it resets the memory
+            # bank, which is right when seeding and wrong when correcting a
+            # drifting matte further into the clip.
+            seeding = k == first
+            step!(model, state, img; mask = dev, firstframe = seeding)
+            # The ingest step's own alpha IS the mask: `step!` overwrites
+            # `prob` with the supplied selection outright, so taking it would
+            # hand the user's rough box back as the matte — on exactly the
+            # frame they are looking at after marking. Re-run the frame to get
+            # a segmented one, which is what `matte` does for its own
+            # first frame and the reason its result looks nothing like this
+            # one did.
+            a = nothing
+            for _ in 1:(seeding ? warmup : 1)
+                a = step!(model, state, img; firstframe = seeding)
+            end
+            a
+        elseif k < first
+            # nothing marked yet — leave these frames transparent rather than
+            # running the model on a bank that has never been seeded
+            progress === nothing || progress(k, n)
+            continue
+        else
+            step!(model, state, img)
+        end
+
+        copyto!(planes[k], alpha)
+        got[k] = true
+        progress === nothing || progress(k, n)
+    end
+    for k in 1:n
+        got[k] || continue
+        a = collect(planes[k])
+        @inbounds for j in 1:h, i in 1:w
+            out[i, j, k] = round(UInt8, clamp(a[i, j], 0.0f0, 1.0f0) * 255)
+        end
+    end
+    return out
+end
+
+"""
+    matanyonepropagator(; backend, warmup = 10) -> f
 
 A propagator matching `VideoEditor.registermatte!`'s contract:
 `f(frames, seeds; progress) -> Array{UInt8,3}`.
@@ -289,131 +409,40 @@ A propagator matching `VideoEditor.registermatte!`'s contract:
 **Lives in this package rather than in `examples/matanyone.jl` so it can be
 precompiled.** Measured through the editor's seam, the first propagation cost
 94.3 s, 74.4 s of it Julia inferring this function and everything it reaches —
-with every kernel already frozen. Code in a script cannot be in a package image.
+with every kernel already compiled. Code in a script cannot be in a package image.
 `VideoEditor`'s own precompile workload drives it, which is the level that
 matters: the inference has to be cached on the far side of `VideoEditor` being
 loaded, or loading the editor invalidates it again — and since the editor
 depends on this package directly, the editor is that far side.
 """
 function matanyonepropagator(;
-        graphdir::AbstractString = assetdir(),
-        weights::AbstractString = weightpath(),
-        backend = LavaBackend(),
+        # `nothing`, not `defaultbackend()`: a kwarg default is evaluated when
+        # `matanyonepropagator` is CALLED, and building a backend creates the
+        # process-global device on whichever thread did the calling. The editor
+        # registers a propagator from its `__init__`, so the default would bind
+        # the device to the loading thread, and every later analysis — which runs
+        # on the pinned GPU worker — then dies on "SubmitChannel is
+        # single-writer". The backend is resolved beside the model instead, on
+        # the thread that will use it.
+        backend = nothing,
         # Re-runs of a seeded frame, settling the memory bank before its own matte
-        # is read. `inference_matanyone2.py` uses 10 and `DNNKernels.matte` matches
+        # is read. `inference_matanyone2.py` uses 10 and `matte` matches
         # it; it is also what makes a single-frame call (the live preview while
         # marking) return a matte rather than the seed.
         warmup::Int = 10)
-    isdir(graphdir) || error("no exported graphs at $graphdir — run tools/ first")
-    isfile(weights) || error("no weights at $weights")
-    # Built on FIRST USE, not here. A Vulkan `BatchQueue` is single-writer and
-    # belongs to whichever thread first touches the context, while the editor
-    # calls a propagator from `runanalysis` — its pinned GPU worker for a GPU
-    # backend, a plain task for a CPU one. Constructing the model at registration
-    # time binds the queue to whoever happened to call `usematanyone!` (usually
-    # the REPL's main thread), and every later call then dies on
-    # "BatchQueue is single-writer; cross-thread sweep forbidden". Building it
-    # inside the call puts the context on the executor that will use it.
-    modelref = Ref{Any}(nothing)
+    ready() || error("MatAnyone: the `matanyone` artifact has no exported graphs, a packaging error (see JuliaVision's tools/README.md).")
+    # Built on FIRST USE, not here — same reason as the backend above, and the
+    # model holds device arrays that belong to whichever context built it.
+    built = Ref{Any}(nothing)
 
     return function (frames, seeds; progress = nothing)
-        modelref[] === nothing && (modelref[] = Model(graphdir, weights; backend))
-        model = modelref[]
-        n = length(frames)
-        w, h = size(frames[1])
-        W, H = padto16(w), padto16(h)
-        img = KA.allocate(backend, Float32, W, H, 3, 1)
-        host = zeros(Float32, W, H, 3, 1)
-        maskhost = zeros(Float32, W, H)
-        state = initstate(model, W, H)
-        out = zeros(UInt8, w, h, n)
-        # One device buffer per frame, downloaded once at the end. `collect`ing
-        # each frame's alpha as it came cost a full queue drain per frame — the
-        # host waits for the GPU, then the GPU waits for the host to ask for the
-        # next frame, and neither overlaps. Device-to-device copies do not
-        # synchronise, so the pipeline stays full.
-        planes = [KA.allocate(backend, Float32, W, H) for _ in 1:n]
-        got = falses(n)
-        order = sort!(collect(keys(seeds)))
-        isempty(order) && return out
-        first = order[1]
-
-        for k in 1:n
-            # pad by edge replication rather than zeros: a black border reads as
-            # background the model has to explain away, and it leaks into the
-            # matte at the frame edge
-            frame = frames[k]
-            @inbounds for j in 1:H, i in 1:W
-                c = frame[min(i, w), min(j, h)]
-                host[i, j, 1, 1] = Float32(red(c))
-                host[i, j, 2, 1] = Float32(green(c))
-                host[i, j, 3, 1] = Float32(blue(c))
-            end
-            copyto!(img, host)
-
-            alpha = if haskey(seeds, k)
-                m = seeds[k]
-                fill!(maskhost, 0.0f0)
-                @inbounds for j in 1:min(h, H), i in 1:min(w, W)
-                    # 0..255, NOT 0..1: the reference mask the model was
-                    # validated against is `(0.0, 255.0)`, and a 0/1 mask is 255x
-                    # too faint to register — it produces an all-zero matte with
-                    # no error anywhere, which is the whole difficulty of this bug.
-                    maskhost[i, j] = m[i, j] > 0x7f ? 255.0f0 : 0.0f0
-                end
-                dev = KA.allocate(backend, Float32, W, H)
-                copyto!(dev, maskhost)
-                # Mask ingest is its own step, WITHOUT `firstframe`. The two
-                # together hit a path where `State`'s `lastpixfeat`/`lastmskvalue`
-                # are still `nothing` and reach a broadcast, which fails to
-                # compile ("call to jl_f_throw_methoderror" inside
-                # `lava_broadcast_flat!`). The verified driver order is
-                # ingest-then-run, so do that.
-                # `firstframe` on the FIRST mark only: it resets the memory
-                # bank, which is right when seeding and wrong when correcting a
-                # drifting matte further into the clip.
-                seeding = k == first
-                step!(model, state, img; mask = dev, firstframe = seeding)
-                # The ingest step's own alpha IS the mask: `step!` overwrites
-                # `prob` with the supplied selection outright, so taking it would
-                # hand the user's rough box back as the matte — on exactly the
-                # frame they are looking at after marking. Re-run the frame to get
-                # a segmented one, which is what `DNNKernels.matte` does for its own
-                # first frame and the reason its result looks nothing like this
-                # one did.
-                a = nothing
-                for _ in 1:(seeding ? warmup : 1)
-                    a = step!(model, state, img; firstframe = seeding)
-                end
-                a
-            elseif k < first
-                # nothing marked yet — leave these frames transparent rather than
-                # running the model on a bank that has never been seeded
-                progress === nothing || progress(k, n)
-                continue
-            else
-                step!(model, state, img)
-            end
-
-            copyto!(planes[k], alpha)
-            got[k] = true
-            progress === nothing || progress(k, n)
+        if built[] === nothing
+            bk = backend === nothing ? Mantle.defaultbackend() : backend
+            built[] = (bk, Model(matanyonegraphs(), matanyoneweights(); backend = bk))
         end
-        for k in 1:n
-            got[k] || continue
-            a = collect(planes[k])
-            @inbounds for j in 1:h, i in 1:w
-                out[i, j, k] = round(UInt8, clamp(a[i, j], 0.0f0, 1.0f0) * 255)
-            end
-        end
-        return out
+        bk, model = built[]
+        return propagatematte(model, bk, frames, seeds, warmup; progress)
     end
-end
-
-
-function __init__()
-    Lava.use_frozen_kernels(KERNELS_VERSION)
-    return nothing
 end
 
 @setup_workload begin
@@ -421,8 +450,8 @@ end
     ready = isdir(dir) && isfile(w) && isfile(joinpath(dir, "encode_image.json"))
     if ready
         try
-            backend = LavaBackend()
-            model = matanyonemodel(; backend, dir, weights = w)
+            backend = Mantle.defaultbackend()
+            model = matanyonemodel(; backend)
             # Small, but a real shape: 16-multiples, and big enough that the
             # memory bank's reductions take their normal paths.
             W, H = 128, 96
@@ -431,7 +460,7 @@ end
             host[(W ÷ 4):(3W ÷ 4), (H ÷ 4):(3H ÷ 4)] .= 255.0f0
             mask = toback(backend, host)
 
-            @compile_workload KERNELS_VERSION begin
+            @compile_workload begin
                 alpha = runmatanyone(model, image, mask)
                 Array(alpha)
                 KA.synchronize(backend)

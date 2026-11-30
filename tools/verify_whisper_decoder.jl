@@ -26,6 +26,7 @@ Four checks, in the order that a failure is cheapest to read:
 """
 
 using DNNKernels, KernelAbstractions, Printf, Statistics, JSON3
+import Mantle
 using DNNKernels: readsafetensors, verifygraph, coverage, Model, call, loadgraph
 const KA = KernelAbstractions
 
@@ -38,7 +39,7 @@ isfile(joinpath(DIR, "refs.safetensors")) || error(
 
 backend = if mode == "gpu"
     using Lava
-    LavaBackend()
+    Mantle.Device()
 else
     KA.CPU()
 end
@@ -137,7 +138,7 @@ end
 tokrefpath = joinpath(DIR, "tokenizer_refs.json")
 if isfile(tokrefpath)
     tr = JSON3.read(read(tokrefpath, String))
-    tk = tokenizer(; dir = DIR)
+    tk = tokenizer()
     nenc = nbad = 0
     for (text, want) in pairs(tr[:encode])
         got = WhisperRunner.encode(tk, String(text))

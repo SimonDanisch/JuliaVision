@@ -37,7 +37,7 @@
 Apply a 3D colour LUT by trilinear interpolation.
 
 `lut` is a `(D, D, D, 3)` array of `Float32` indexed `[r, g, b, channel]`, on the
-same backend as the image. `img` is any `AbstractMatrix{<:AbstractRGB}`; the
+same backend as the image. `img` is any `AbstractMatrix{<:AnyRGB}`; the
 two-argument form works in place.
 
 `binsize` defaults to upstream's `1.000001 / (D - 1)` — see the comment above for
@@ -50,14 +50,14 @@ Asynchronous, like every kernel here: synchronize before reading on the host.
 """
 function lut3d! end
 
-# `inp` is deliberately not `@Const`: the two-argument form passes the same array
-# as both, and `@Const` promises the compiler that binding does not alias a
-# written one. The read is pointwise so aliasing is harmless, but the promise
-# would be false. `lut` is never written by anyone, so it keeps the annotation.
-@kernel function lut3d_kernel!(out, inp, @Const(lut), binsize::Float32,
-                               dim::Int32)
-    I = @index(Global, Cartesian)
-    c = tofloat(inp[I])
+# The two-argument form passes the same array as `out` and `inp`; the read is
+# pointwise, so the aliasing is harmless.
+function lut3d_kernel!(out, inp, lut, binsize::Float32, dim::Int32)
+    I, inside = workitem(size(inp))
+    inside || return nothing
+    pxin = inp[I]
+    aval = alphaof(pxin)
+    c = straight(tofloat(pxin), aval)
 
     # 0-based bin index and the fraction within the bin, as upstream computes
     # them. `fmod(v, binsize) / binsize` for v >= 0 is `v/binsize - floor(v/binsize)`,
@@ -103,10 +103,11 @@ function lut3d! end
         w001 * lut[r0, g0, b1, ch] + w101 * lut[r1, g0, b1, ch] +
         w011 * lut[r0, g1, b1, ch] + w111 * lut[r1, g1, b1, ch]
 
-    out[I] = topixel(eltype(out), fetch(Int32(1)), fetch(Int32(2)), fetch(Int32(3)))
+    out[I] = premul(eltype(out), fetch(Int32(1)), fetch(Int32(2)), fetch(Int32(3)), aval)
+    return nothing
 end
 
-function lut3d!(out::AbstractMatrix{<:AbstractRGB}, img::AbstractMatrix{<:AbstractRGB},
+function lut3d!(out::AbstractMatrix{<:AnyRGB}, img::AbstractMatrix{<:AnyRGB},
                 lut::AbstractArray{Float32,4}; binsize::Union{Nothing,Real} = nothing)
     size(out) == size(img) ||
         throw(DimensionMismatch("out $(size(out)) does not match img $(size(img))"))
@@ -116,10 +117,9 @@ function lut3d!(out::AbstractMatrix{<:AbstractRGB}, img::AbstractMatrix{<:Abstra
     d > 1 || throw(ArgumentError("lut dimension must be > 1, got $d"))
 
     bs = Float32(binsize === nothing ? 1.000001 / (d - 1) : binsize)
-    backend = KA.get_backend(img)
-    lut3d_kernel!(backend)(out, img, lut, bs, Int32(d); ndrange = size(img))
+    launch!(device(img), lut3d_kernel!, (out, img, lut, bs, Int32(d)), size(img))
     return out
 end
 
-lut3d!(img::AbstractMatrix{<:AbstractRGB}, lut::AbstractArray{Float32,4}; kwargs...) =
+lut3d!(img::AbstractMatrix{<:AnyRGB}, lut::AbstractArray{Float32,4}; kwargs...) =
     lut3d!(img, img, lut; kwargs...)

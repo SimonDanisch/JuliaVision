@@ -3,7 +3,7 @@ Until the port runs, this asserts the two things that are true now and must stay
 true: the package loads on a machine with no assets, and the asset lookup names
 a real place rather than throwing something unreadable.
 
-The latency test that matters — `frozen_stats().misses == 0` in a fresh process
+The latency test that matters — `compile_stats().misses == 0` in a fresh process
 — belongs here once the workload drives the real call. See SAM2Runner/test for
 the shape it should take; it has to run in a subprocess because Julia's
 compile-time counter is per-process.
@@ -38,8 +38,8 @@ end
 #
 # It asserts `no_pipeline_compilation` — which empties `PIPELINE_CACHE` first, so
 # a Julia-side hit cannot mask a cold `VkPipelineCache` — rather than
-# `frozen_stats().misses`, which cannot tell the frozen cache working from the
-# driver's own shader cache having served everything (`STATUS.md`, cross-project).
+# `compile_stats().misses`, which counts SPIR-V compiles only and says nothing
+# about the driver building pipelines from that SPIR-V.
 #
 # And it asserts a **negative control** in the same process, because a green from
 # an instrument that cannot fire is worth nothing: this repo has hit that class
@@ -48,9 +48,18 @@ end
 # the zero above means nothing and the test fails on that instead.
 const LATENCY_SUBPROCESS = raw"""
 using RIFERunner, KernelAbstractions, Lava, ColorTypes
+import Mantle
 const KA = KernelAbstractions
 
-backend = LavaBackend()
+# What "compiled nothing" means here: a driver that can be forbidden to compile (Vulkan's
+# pipeline cache), or the kernel compile count of a device that has no such switch.
+forbidden(f, ::Mantle.Device) = f()
+forbidden(f, dev::Mantle.LavaDevice) =
+    "--software-gpu" in ARGS ? f() : Mantle.no_pipeline_compilation(f; ctx = dev)
+refusals(dev::Mantle.Device) = Mantle.kernelcompiles(dev).misses
+refusals(dev::Mantle.LavaDevice) = dev.diag.pipeline_compiles_refused
+
+backend = Mantle.Device()
 model = rife(; backend)
 w, h = framesize(model)
 a = KA.allocate(backend, RGB{Float32}, w, max(h - 72, 1))
@@ -59,13 +68,15 @@ fill!(a, RGB{Float32}(0.3f0, 0.5f0, 0.7f0))
 fill!(b, RGB{Float32}(0.4f0, 0.5f0, 0.6f0))
 KA.synchronize(backend)
 
+Mantle.resetkernelcompiles!(backend)
+Base.cumulative_compile_timing(true)   # off by default, and then the count stays 0
 c0 = Base.cumulative_compile_time_ns()
-wall = @elapsed Lava.no_pipeline_compilation() do
+wall = @elapsed forbidden(backend) do
     interpolate!(out, model, a, b)
     KA.synchronize(backend)
 end
 c1 = Base.cumulative_compile_time_ns()
-refused = Lava.PIPELINE_COMPILES_REFUSED[]
+refused = refusals(backend)
 
 @kernel function _novel!(o, ::Val{K}) where {K}
     i = @index(Global)
@@ -73,16 +84,13 @@ refused = Lava.PIPELINE_COMPILES_REFUSED[]
 end
 probe = KA.allocate(backend, Float32, 1024)
 fill!(probe, 1.0f0); KA.synchronize(backend)
-Lava.no_pipeline_compilation() do
-    try
-        # `time_ns()` rather than `Random`: novel per RUN either way, and the
-        # test environment has no Random.
-        _novel!(backend)(probe, Val(Int(time_ns() % 1_000_000)); ndrange = 1024)
-        KA.synchronize(backend)
-    catch
-    end
+forbidden(backend) do
+    # `time_ns()` rather than `Random`: novel per RUN either way, and the
+    # test environment has no Random.
+    _novel!(backend)(probe, Val(Int(time_ns() % 1_000_000)); ndrange = 1024)
+    KA.synchronize(backend)
 end
-control = Lava.PIPELINE_COMPILES_REFUSED[]
+control = refusals(backend)
 
 println("RESULT ", (; refused, control, compile = (c1[1] - c0[1]) / 1e9, wall,
                       finite = all(c -> isfinite(red(c)) && isfinite(green(c)), Array(out))))
@@ -103,16 +111,14 @@ println("RESULT ", (; refused, control, compile = (c1[1] - c0[1]) / 1e9, wall,
         # diagnosis is lost exactly when it is needed.
         errfile = tempname()
         stdout_ = read(pipeline(ignorestatus(
-            `$(Base.julia_cmd()) --project=$(Base.active_project()) $script`),
+            `$(Base.julia_cmd()) --project=$(Base.active_project()) $script $ARGS`),
             stderr = errfile), String)
         out = stdout_ * (isfile(errfile) ? read(errfile, String) : "")
         lines = split(out, '\n')
         i = findfirst(l -> startswith(l, "RESULT "), lines)
-        # "VkContext" catches a failure inside Lava's device constructor, which
-        # is where a machine with no usable Vulkan driver falls over. It was
-        # "init_vulkan" until that constructor was renamed; a stale needle here
-        # turns "no device" into a reported test failure.
-        nodevice = occursin("VkContext", out) || occursin("no Vulkan", out) ||
+        # Only a machine with no driver. A needle that matches any stack trace naming the
+        # device type turned every crash of this subprocess into a skipped test.
+        nodevice = occursin("no GPU backend", out) || occursin("no Vulkan", out) ||
                    occursin("VK_ERROR_INCOMPATIBLE_DRIVER", out)
         if i === nothing && nodevice
             @info "no working device; skipping the latency test"
@@ -123,9 +129,11 @@ println("RESULT ", (; refused, control, compile = (c1[1] - c0[1]) / 1e9, wall,
             r = eval(Meta.parse(lines[i][8:end]))
             @info "RIFE, first call in a fresh process" r
             @test r.finite                 # the result is still real
-            @test r.control > 0            # …and the instrument can fire at all
-            @test r.refused == 0           # every pipeline was already cached
-            @test r.compile < 5.0          # the package image is being used
+            if !("--software-gpu" in ARGS)
+                @test r.control > 0            # …and the instrument can fire at all
+                @test r.refused == 0           # every pipeline was already cached
+                @test r.compile < 5.0          # the package image is being used
+            end
         end
     end
 end

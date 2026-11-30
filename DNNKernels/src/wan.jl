@@ -7,7 +7,7 @@ solved by stepping a schedule, with two model evaluations per step. That lives
 here, in plain Julia, because it is scheduler arithmetic over a handful of
 scalars and putting it in a graph would fix the step count at export time.
 
-    sigmas = flowsigmas(50; shift = 5.0)
+    (; sigmas, timesteps) = wanschedule(50)
     latents = generate(pipe, tokens; steps = 50, guidance = 5.0)
 
 Structure of one step, matching `wan/text2video.py`:
@@ -20,48 +20,19 @@ Structure of one step, matching `wan/text2video.py`:
 Euler rather than Wan's UniPC/DPM-Solver: it is the first-order member of the
 same family, needs no solver state, and is exact to compare against. A
 higher-order solver reaches the same place in fewer steps and is a drop-in
-replacement for `step` below.
+replacement for the shared [`eulerstep`](@ref).
 """
 
 """
-    flowsigmas(steps; shift = 5.0) -> Vector{Float64}
+    wanschedule(steps; shift = 5.0) -> (; sigmas, timesteps)
 
-Wan's `get_sampling_sigmas`: a uniform 1→0 ramp warped by `shift`, which biases
-the schedule toward high noise. The endpoint 0 is dropped, so `sigmas[1] == 1`
-and there are exactly `steps` entries.
+Wan's `get_sampling_sigmas`, `linspace(1, 0, steps + 1)[:steps]` under a static
+shift that biases the schedule toward high noise, through the shared
+[`flowschedule`](@ref). `sigmas` ends in 0, which lands the last step exactly on
+the data manifold.
 """
-function flowsigmas(steps::Integer; shift::Real = 5.0)
-    s = [1.0 - k / steps for k in 0:(steps - 1)]        # linspace(1,0,steps+1)[1:steps]
-    return [shift * σ / (1 + (shift - 1) * σ) for σ in s]
-end
-
-"""
-    flowtimesteps(sigmas; train_steps = 1000) -> Vector{Float64}
-
-The timestep each sigma corresponds to, which is what the model is conditioned
-on. Flow matching parameterises time as the noise level itself, scaled by the
-training horizon.
-"""
-flowtimesteps(sigmas; train_steps::Integer = 1000) = sigmas .* train_steps
-
-"""
-    eulerstep(x, v, sigma, sigma_next) -> x'
-
-One Euler step of the flow ODE. `v` is the model's velocity prediction; the
-sample moves along it by the change in noise level. `sigma_next` is 0 on the
-last step, which lands exactly on the data manifold.
-"""
-eulerstep(x, v, sigma::Real, sigma_next::Real) = x .+ eltype(x)(sigma_next - sigma) .* v
-
-"""
-    cfg(v_cond, v_uncond, scale) -> v
-
-Classifier-free guidance: extrapolate away from the unconditional prediction.
-`scale == 1` is the conditional model alone; larger follows the prompt harder at
-the cost of diversity.
-"""
-cfg(v_cond, v_uncond, scale::Real) =
-    v_uncond .+ eltype(v_cond)(scale) .* (v_cond .- v_uncond)
+wanschedule(steps::Integer; shift::Real = 5.0) =
+    flowschedule(linspace(1.0, 0.0, steps + 1)[1:steps], StaticShift(Float64(shift)))
 
 """
 Everything one generation needs: the three graphs, their weights, and the
@@ -78,19 +49,22 @@ struct WanPipeline
     ditweights::Dict{String,Any}
     vae::Graph
     vaeweights::Dict{String,Any}
+    device::Any
     backend::Any
-    # graph name -> (slab, plan, workspace, lazy set). Built on first call and
-    # reused: the plan depends only on the graph, and the transformer runs
-    # `2 * steps` times off the same one.
+    # graph name -> `RecordedPlan`. Built on first call and reused: the plan
+    # depends only on the graph, and the transformer runs `2 * steps` times off
+    # the same one.
     scratch::Dict{String,Any}
 end
 
 function WanPipeline(enc, encw, dit, ditw, vae, vaew, backend)
+    dev = Mantle.todevice(backend)
+    backend = dev
     enc, encw = prepare(enc, encw)
     dit, ditw = prepare(dit, ditw)
     vae, vaew = prepare(vae, vaew)
     WanPipeline(enc, todevice(enc, encw, backend), dit, todevice(dit, ditw, backend),
-                vae, todevice(vae, vaew, backend), backend, Dict{String,Any}())
+                vae, todevice(vae, vaew, backend), dev, backend, Dict{String,Any}())
 end
 
 """
@@ -200,28 +174,24 @@ function liveroots(g::Graph)
 end
 
 """
-    scratchfor(pipe, name, g) -> (slab, plan, workspace, lazy)
+    planned(pipe, name, g, weights) -> RecordedPlan
 
-The planned slab for one graph, built once. Without it every intermediate stays
-alive for the whole graph: the VAE decoder is 1326 ops at 256×256×9, so its
-transients sum to far more than this machine has — planning them into one slab
-is what makes the decode run at all, not an optimisation.
+The recorded plan for one graph, built once.
+
+Placement is the reason this exists at all: the VAE decoder is 1326 ops at
+256x256x9 and its intermediates sum to far more than this machine has, so they
+have to share bytes. `planfor` is `driver.jl`'s, the same declaration and the
+same seven Mantle phases, and asking it is what keeps the two pipelines from
+planning differently.
+
+Keyed by graph NAME and not by `dims`, because Wan's graphs take none: the shapes
+are fixed at export. `driver.jl`'s `call` keys on `dims` too and is otherwise
+this function.
 """
-function scratchfor(pipe::WanPipeline, name::AbstractString, g::Graph)
+planned(pipe::WanPipeline, name::AbstractString, g::Graph, weights::AbstractDict) =
     get!(pipe.scratch, name) do
-        plan = planslab(g, (;))
-        # From Mantle's pool, like `driver.jl`'s. Wan's VAE decoder is 1326 ops
-        # at 256x256x9 — this slab is the reason the decode runs at all, and it
-        # is the single largest scratch allocation in the package.
-        dev = Mantle.Device(pipe.backend)
-        region = Mantle.allocate(Mantle.pool(dev), dev, Mantle.Persistent(),
-                                 UInt8, (max(plan.bytes, 1),);
-                                 align = 256, blocksize = Mantle.blocksize(dev))
-        slab = Mantle.deviceview(dev, region)
-        @debug "DNNKernels: $name slab $(round(plan.bytes / 2^20, digits = 1)) MB"
-        (slab, plan, Workspace(pipe.backend), fusableset(g))
+        planfor(pipe.device, g, weights, (;))
     end
-end
 
 """
     rungraph(pipe, name, g, weights, inputs) -> output
@@ -241,9 +211,10 @@ function rungraph(pipe::WanPipeline, name::AbstractString, g::Graph,
             error("graph $(g.name): input $id was not supplied")
         ins[id] = weights[id[3:end]]
     end
-    slab, plan, ws, lazy = scratchfor(pipe, name, g)
-    vals = execute!(g, ins, weights; dims = (;), backend = pipe.backend, slab, plan, ws, lazy)
-    return value(Ctx(vals, g, (;), pipe.backend), g.outputs[1])
+    mp = planned(pipe, name, g, weights)
+    # `g.inputs` order, because that is the order the plan's own input buffers
+    # are in -- `ins` is keyed by id and a `Dict` has no order to rely on.
+    return first(replay!(mp, name, (ins[id] for id in g.inputs)))
 end
 
 """
@@ -295,8 +266,7 @@ loop be exercised without a text encoder attached.
 function generate(pipe::WanPipeline, latent; context, contextnull,
                   steps::Integer = 50, guidance::Real = 5.0, shift::Real = 5.0,
                   progress = nothing)
-    sigmas = flowsigmas(steps; shift = shift)
-    ts = flowtimesteps(sigmas)
+    (; sigmas, timesteps) = wanschedule(steps; shift)
     # `g.inputs` leads with the constants export lifted (`c_m_freqs`,
     # `c__grid_sizes`), so positional indexing picks the wrong ones — take the
     # real inputs by name.
@@ -315,10 +285,9 @@ function generate(pipe::WanPipeline, latent; context, contextnull,
         rungraph(pipe, "dit", pipe.dit, pipe.ditweights,
                  Dict{String,Any}(din[1] => xk, din[2] => t, din[3] => c)), xshape)
     for k in 1:steps
-        t = fill(eltype(x)(ts[k]), 1)
+        t = fill(eltype(x)(timesteps[k]), 1)
         v = cfg(dit(x, t, ctxpos), dit(x, t, ctxneg), guidance)
-        σnext = k == steps ? 0.0 : sigmas[k + 1]
-        x = eulerstep(x, v, sigmas[k], σnext)
+        x = eulerstep(x, v, sigmas[k], sigmas[k + 1])
         progress === nothing || progress(k, steps)
     end
 

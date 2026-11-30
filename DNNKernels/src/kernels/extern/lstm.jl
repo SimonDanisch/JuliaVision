@@ -59,32 +59,30 @@ compiles, runs, and writes **nothing** (`lava-localmem-silent-miscompile`).
 `reverse` being static makes the loop's direction a folded branch rather than a
 per-step select.
 
-This was an `@eval`-generated kernel cached in a module-level `Dict`, which had
-two faults beyond the global. It could not be **precompiled**: `@eval` into a
-closed module during a downstream package's `@compile_workload` raises
-*"Evaluation into the closed module `DNNKernels` breaks incremental
-compilation"*, so `KokoroRunner`'s workload silently skipped and every first call
-in a fresh process paid the compile the workload exists to remove. And it needed
-`invokelatest` at both the constructor and the launch to get past the world age
-the `@eval` created. `Val` gives the same specialisation through ordinary
-dispatch.
+`Val` and not an `@eval`-generated kernel per `(H, reverse)`, which cannot be
+**precompiled**: `@eval` into a closed module during a downstream package's
+`@compile_workload` raises *"Evaluation into the closed module `DNNKernels`
+breaks incremental compilation"*, so the workload silently skips and every first
+call in a fresh process pays the compile it exists to remove. It would also need
+`invokelatest` at the constructor and the launch to get past the world age the
+`@eval` creates.
 
 Gate order is torch's: `i, f, g, o`, each `H` wide, stacked in that order down
 the `4H` axis.
 """
-@kernel cpu=false unsafe_indices=true function lstm_kernel!(
-        out, @Const(Gx), @Const(WhhT), @Const(bhh), @Const(h0), @Const(c0),
+function lstm_kernel!(
+        out, Gx, WhhT, bhh, h0, c0,
         T::Int, rowoff::Int, ::Val{H}, ::Val{REV}) where {H,REV}
-    gates = @localmem Float32 (4H,)
-    hs = @localmem Float32 (H,)
-    cs = @localmem Float32 (H,)
+    gates = KI.localmemory(Float32, Val((4H,)))
+    hs = KI.localmemory(Float32, Val((H,)))
+    cs = KI.localmemory(Float32, Val((H,)))
 
-    g = @index(Local, Linear)                 # 1 .. 4H, one per gate
+    g = KI.get_local_id().x                 # 1 .. 4H, one per gate
     @inbounds if g <= H
         hs[g] = h0[g]
         cs[g] = c0[g]
     end
-    @synchronize
+    KI.barrier()
 
     for step in 1:T
         # Static direction: the reverse pass reads the sequence backwards but
@@ -99,7 +97,7 @@ the `4H` axis.
             end
             gates[g] = acc
         end
-        @synchronize
+        KI.barrier()
         @inbounds if g <= H
             i = 1.0f0 / (1.0f0 + exp(-gates[g]))
             f = 1.0f0 / (1.0f0 + exp(-gates[g + H]))
@@ -111,8 +109,60 @@ the `4H` axis.
             hs[g] = hv
             out[rowoff + g, t] = hv
         end
-        @synchronize
+        KI.barrier()
     end
+    return nothing
+end
+
+"""
+    lstmconfig(op, x, ps) -> (D, nsteps, H, ndir)
+
+The shapes one `aten::lstm.input` is, with every configuration that would be a
+DIFFERENT recurrence refused.
+
+Both routes read this. Each carried its own copy of the same refusals, which is
+one fact in two places and exactly the kind that drifts: the element-type check
+belongs to `lstm_kernel!`'s `@localmem Float32` and so to both of them, and only
+one had it.
+
+Refused rather than approximated, because each of these is another recurrence
+and not a slower path to this one. Multi-layer feeds its own output back in;
+`batch_first = false` puts the sequence on a different axis of every operand;
+`train = true` means the dropout between layers applies, and dropout is not the
+identity there; a batch needs a wider GEMM and an index in the kernel. None of
+them has a caller yet, and a graph that wants one gets a refusal naming which.
+"""
+function lstmconfig(op::Op, x, ps)
+    Bool(something(get(op.attrs, "arg3", nothing), true)) || error(
+        "DNNKernels: `lstm` (op $(op.id)) has has_biases = false, and both " *
+        "biases are read unconditionally: `b_ih` in the input projection, " *
+        "`b_hh` in the loop.")
+    nlayers = Int(something(get(op.attrs, "arg4", nothing), 1))
+    nlayers == 1 || error(
+        "DNNKernels: `lstm` (op $(op.id)) has num_layers = $(nlayers). A layer " *
+        "feeds the next, so this is a loop over the whole of the below with an " *
+        "intermediate per layer.")
+    Bool(something(get(op.attrs, "arg6", nothing), false)) && error(
+        "DNNKernels: `lstm` (op $(op.id)) has train = true, so its dropout of " *
+        "$(get(op.attrs, "arg5", 0)) applies between layers. Inference is what " *
+        "is implemented, and dropout is not the identity in training.")
+    Bool(something(get(op.attrs, "arg8", nothing), false)) || error(
+        "DNNKernels: `lstm` (op $(op.id)) has batch_first = false, which puts " *
+        "the sequence on a different axis of every operand.")
+    ndir = Bool(something(get(op.attrs, "arg7", nothing), false)) ? 2 : 1
+    length(ps) == 4 * ndir || error(
+        "DNNKernels: `lstm` (op $(op.id)) has $(length(ps)) parameters for " *
+        "$(ndir) direction(s), and each direction takes four.")
+    eltype(x) === Float32 || error(
+        "DNNKernels: `lstm` (op $(op.id)) has a $(eltype(x)) input. " *
+        "`lstm_kernel!` carries `h` and `c` in `@localmem Float32`, so a " *
+        "narrower input would be accumulated wider than it was stored and a " *
+        "wider one truncated.")
+    size(x, 3) == 1 || error(
+        "DNNKernels: `lstm` (op $(op.id)) has batch $(size(x, 3)). The " *
+        "recurrence is one workgroup per direction with no batch axis.")
+    # `w_hh` is `(H, 4H)` in the reversed layout, so its first extent is `H`.
+    return (size(x, 1), size(x, 2), size(ps[2], 1), ndir)
 end
 
 """
@@ -135,7 +185,7 @@ function lstm!(ctx, out, x, w_ih, w_hh, b_ih, b_hh, h0, c0, T::Int, H::Int,
     # `(H, 4H)` -> `(4H, H)`, so the loop below reads coalesced. See the header.
     WhhT = similar(w_hh, eltype(w_hh), 4H, H)
     permutedims!(WhhT, w_hh, (2, 1))
-    lstm_kernel!(ctx.backend)(out, Gx, WhhT, b_hh, h0, c0, T, rowoff,
+    harnesslaunch!(ctx.backend, lstm_kernel!, out, Gx, WhhT, b_hh, h0, c0, T, rowoff,
                               Val(H), Val(reverse);
                               ndrange = 4H, workgroupsize = 4H)
     return out

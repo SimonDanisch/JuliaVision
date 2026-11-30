@@ -1,3 +1,13 @@
+# SUPERSEDED, and it does not load. It runs the interpreted path over a
+# `planslab` slab, and `planslab`/`Workspace`/`scratchfor`/`recordplan` went with
+# the declared path. The slab is not droppable here -- see the note below on why
+# the graph needs it -- so the replacement is not a smaller edit but the DECLARED
+# path, where `Mantle.Place` does the placement `planslab` did:
+# `DNNKernels.verifygraph` for the verification (`tools/two_route_parity.jl` was
+# the other answer here and went with the interpreted runner it compared against),
+# `tools/bench_all.jl` for the timing. It also reads a local `gen/` export tree
+# rather than the artifact, so it cannot run on a machine that has not run the
+# exporter. Kept for the measurements in its header.
 """
 Image-Adaptive 3D LUT: does the apply match upstream, and does it fit the budget?
 
@@ -28,6 +38,7 @@ size of what is being clamped stays visible rather than assumed small.
 """
 
 using GPUFiltering, KernelAbstractions, Lava, Printf, Statistics, ColorTypes
+import Mantle
 using DNNKernels: loadgraph, execute!, readsafetensors, toback,
                   Model, planslab, fusableset, Workspace
 const KA = KernelAbstractions
@@ -57,9 +68,9 @@ function timed(f, backend; n = 15, reps = 20)
     # 30 warm-up calls, not 3. Measured on the neural LUT classifier: the first
     # call after the clock ramp took 2 834 ms and calls 2-24 ran 7-20 ms before
     # settling at ~2 ms from call 25 on. A short warm-up therefore measures the
-    # ramp, and a median over it lands anywhere in a 5x band — which is exactly
-    # the run-to-run "noise" this file used to report on the small graph. Costly
-    # only where a call is cheap, which is where it matters.
+    # ramp, and a median over it lands anywhere in a 5x band, which is what
+    # run-to-run "noise" on a small graph is. Costly only where a call is cheap,
+    # which is where it matters.
     for _ in 1:30; f(); end; KA.synchronize(backend)
     ts = Float64[]
     for _ in 1:n
@@ -72,7 +83,7 @@ function timed(f, backend; n = 15, reps = 20)
     median(ts)
 end
 
-backend = LavaBackend()
+backend = Mantle.Device()
 isdir(DIR) || error("no export at $DIR — run `uv run tools/export_neurallut.py`")
 
 # ---------------------------------------------------------------- parity
@@ -141,7 +152,8 @@ println(ok ? "APPLY PARITY OK" : "APPLY PARITY FAILED")
 # (Figures between those two, 7-11 ms, appear in this report's history and are
 # all wrong: they were measured with a three-call warm-up, inside the 24-call
 # ramp `timed` now skips.)
-model = Model(DIR, joinpath(DIR, "weights.safetensors");
+model = Model(Dict("neurallut" => loadgraph(joinpath(DIR, "neurallut.json"))),
+              readsafetensors(joinpath(DIR, "weights.safetensors"));
               names = ["neurallut"], backend)
 graph = model.graphs["neurallut"]
 weights = model.weights

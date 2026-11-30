@@ -15,25 +15,22 @@ depth. The map matches PyTorch to **4.2e-5**, which is 0.0025% of its own range.
 is throughput in `DNNKernels` rather than anything in this package — see
 `plans/projects/small-models/REPORT.md`.
 
-Most of that gap was matrix multiply, in two layers, and both are gone.
+Most of that gap was matrix multiply, in two layers.
 
-`aten::bmm` had no capability dispatch: it ran one thread per output element with
-the K-loop in global memory, and on this model that was **79.6% of the forward
-pass**. Routing each batch plane through `matmul!` (`DNNKernels`'
-`batchedmatmul!`) took a 518² map from 972 ms to 233 ms. That only moved the cost
-onto Lava's fp32 `mul!`, which had the same defect one level down: no shared
-memory at all. Porting the scalar branch of llama.cpp's `mul_mm.comp` (Lava
-already ran the cooperative-matrix branch of that same shader) took it from
-0.447 to 5.432 TFLOP/s at 2048³, and the frame from 233 ms to **115 ms** on a
-Radeon 8060S. Output is unchanged to 1.0e-6 of its own range across both fixes,
+`aten::bmm` with no capability dispatch runs one thread per output element with
+the K-loop in global memory, which is **79.6% of the forward pass** on this
+model. Routing each batch plane through `matmul!` (`DNNKernels`'
+`batchedmatmul!`) takes a 518² map from 972 ms to 233 ms, and that moves the
+cost onto Lava's fp32 `mul!`, which has the same defect one level down: no
+shared memory at all. The scalar branch of llama.cpp's `mul_mm.comp` (Lava
+already ran the cooperative-matrix branch of that same shader) takes it from
+0.447 to 5.432 TFLOP/s at 2048³ and the frame from 233 ms to **115 ms** on a
+Radeon 8060S. Output is unchanged to 1.0e-6 of its own range across both,
 against a model verified to 4.2e-5 of PyTorch.
 
-Convolution is what is left, and it is now the largest single op family at 30.2%
-of the frame. It was 4.8% *before* any of this, so "the gap is convolution" was
-not true when it was written; it is true now. The ~380 ms RTX 3070 figure this
-file used to quote predates both changes and has not been re-measured on that
-machine; cross-machine numbers do not compare (GUARDRAILS §6), so it is not
-restated as a corrected number.
+Convolution is what is left, and the largest single op family at 30.2% of the
+frame. Numbers from another machine do not compare (GUARDRAILS §6), so this file
+quotes none.
 
 **The attention decomposes even though the export is from CUDA.** Unlike Whisper,
 DINOv2 falls back to a manual `bmm` + `softmax` when xFormers is absent, so the
@@ -52,10 +49,10 @@ for the export that feeds it.
 module DepthAnythingRunner
 
 using Lava, DNNKernels, KernelAbstractions, GPUFiltering
-using Lava: @setup_workload, @compile_workload
+import Mantle
+using Mantle: @setup_workload, @compile_workload
 using LazyArtifacts
-using DNNKernels: loadgraph, execute!, readsafetensors, toback,
-                  Model, planslab, fusableset, Workspace, Ctx, value
+using DNNKernels: loadgraph, readsafetensors, toback, Model
 using GPUFiltering: resizeplanar!
 using ColorTypes: AbstractRGB, RGB
 
@@ -63,14 +60,6 @@ export depthanythinggraph, depthanythingweights
 export depthanything, depthmap!, DepthAnything
 
 const KA = KernelAbstractions
-
-"""
-    KERNELS_VERSION
-
-`DNNKernels.KERNELS_VERSION`, shared with every other model on this runtime so a
-kernel frozen by one is a hit for the rest. Bump it there, not here.
-"""
-const KERNELS_VERSION = DNNKernels.KERNELS_VERSION
 
 """
     assetdir() -> String
@@ -86,47 +75,39 @@ immediately. Uploading is only needed to publish it to anyone else.
 assetdir() = @artifact_str("depthanything")
 
 """
-    depthanythinggraph(; dir = assetdir()) -> Graph
+    depthanythinggraph() -> Graph
 
 The exported ATen graph. Throws with the path it looked in rather than returning
 `nothing` for the caller to trip over later.
 """
-function depthanythinggraph(; dir::AbstractString = assetdir())
+function depthanythinggraph()
+    dir = assetdir()
     p = joinpath(dir, "depthanything.json")
     isfile(p) || throw(ArgumentError(
-        "Depth Anything V2 Small graph not found at $p. Generate it with " *
-        "`uv run tools/export_depthanything.py` and bind it with " *
-        "`julia --project=. tools/make_artifacts.jl depthanything`."))
+        "Depth Anything V2 Small: $p is missing from the `depthanything` artifact, a packaging error (see JuliaVision's tools/README.md)."))
     return loadgraph(p)
 end
 
 """
-    depthanythingweights(; dir = assetdir()) -> Dict
+    depthanythingweights() -> Dict
 
 The exported state dict, keyed the way the graph's `:weight` buffers name it.
 """
-function depthanythingweights(; dir::AbstractString = assetdir())
+function depthanythingweights()
+    dir = assetdir()
     p = joinpath(dir, "weights.safetensors")
     isfile(p) || throw(ArgumentError("Depth Anything V2 Small weights not found at $p"))
     return readsafetensors(p)
 end
 
 """
-    ready(; dir = assetdir()) -> Bool
+    ready() -> Bool
 
 Whether an export is installed. The workload and the tests both branch on this,
 because neither may fail on a machine that has not run the exporter.
 """
-ready(; dir::AbstractString = assetdir()) =
-    isfile(joinpath(dir, "depthanything.json")) && isfile(joinpath(dir, "weights.safetensors"))
-
-function __init__()
-    # Read the entries the workload froze. Recording stays off: a session that
-    # hits a kernel the workload missed should compile it and carry on, not
-    # quietly rewrite the frozen set under a version it was not built for.
-    Lava.use_frozen_kernels(KERNELS_VERSION)
-    return nothing
-end
+ready() =
+    isfile(joinpath(assetdir(), "depthanything.json")) && isfile(joinpath(assetdir(), "weights.safetensors"))
 
 # ------------------------------------------------------------------- the model
 
@@ -162,34 +143,43 @@ and nearly 2x in wall clock, so skipping them is not a detail. The planned slab 
 the other half: 956 buffers left unplanned would each stay live for the whole
 graph.
 """
-struct DepthAnything{B,G,W,S,P,I}
+# `plan` is a `DNNKernels.RecordedPlan`: one Mantle plan, declared and recorded
+# at load, replayed per frame. It replaced four fields — a `planslab` slab, a
+# `Workspace` arena, the lazy-broadcast set and the values table — each of which
+# was recovering something the graph had already stated.
+struct DepthAnything{B,M,I}
     backend::B
-    graph::G
-    weights::W
-    slab::S
-    plan::P
-    ws::Workspace
-    lazy::Set{String}
+    model::M
+    # The staging frame `resizeplanar!` writes into. Separate from the plan's
+    # own input buffer, which `call` copies into — the same copy `replay!` did
+    # before, since these were never the same array.
     input::I
 end
 
 """
-    depthanything(; backend = LavaBackend(), dir = assetdir()) -> DepthAnything
+    depthanything(; backend = Mantle.defaultbackend()) -> DepthAnything
 
 Load the model. Separate from [`depthmap!`](@ref) so the workload can build it in
 `@setup_workload`, where the loading is not what is being cached.
 """
-function depthanything(; backend = LavaBackend(), dir::AbstractString = assetdir())
-    ready(; dir) || throw(ArgumentError(
-        "no export at $dir — generate it with `uv run tools/export_depthanything.py`"))
-    model = Model(dir, joinpath(dir, "weights.safetensors");
-                  names = ["depthanything"], backend)
+function depthanything(; backend = Mantle.defaultbackend())
+    dir = assetdir()
+    ready() || throw(ArgumentError(
+        "Depth Anything V2 Small: the `depthanything` artifact at $dir is incomplete, a packaging error (see JuliaVision's tools/README.md)."))
+    model = Model(Dict("depthanything" => depthanythinggraph()),
+                  depthanythingweights(); backend)
     graph = model.graphs["depthanything"]
-    plan = planslab(graph, (;))
-    slab = KA.allocate(backend, UInt8, max(plan.bytes, 1))
-    input = KA.allocate(backend, Float32, INPUT_RES, INPUT_RES, 3, 1)
-    return DepthAnything(backend, graph, model.weights, slab, plan,
-                         Workspace(backend), fusableset(graph), input)
+    # `emitgraph` DECLARES the ops and runs nothing; `Plan` then runs all seven
+    # of Mantle's phases over the whole graph, so placement, aliasing and
+    # barriers are decided before a byte is touched. `planfor` is the same one
+    # `Model`'s `call` uses, so a runner cannot plan differently from the driver.
+    # `planahead!` and not a lazy first call: the latency test asserts that the
+    # first frame in a fresh process refuses zero pipeline compiles, so the
+    # compiling has to happen here. It builds the plan `call` would build, under
+    # the key `call` looks up, so the first frame finds it and replays.
+    DNNKernels.planahead!(model, "depthanything")
+    input = KA.allocate(model.backend, Float32, INPUT_RES, INPUT_RES, 3, 1)
+    return DepthAnything(model.backend, model, input)
 end
 
 """
@@ -218,14 +208,16 @@ short of `≥ PyTorch`, and what is left is convolution rather than matrix multi
 """
 function depthmap!(model::DepthAnything, img::AbstractMatrix{<:AbstractRGB})
     resizeplanar!(model.input, img; mean = IMAGENET_MEAN, std = IMAGENET_STD)
-    vals = execute!(model.graph, Dict{String,Any}("x" => model.input), model.weights;
-                    dims = (;), backend = model.backend,
-                    slab = model.slab, plan = model.plan,
-                    ws = model.ws, lazy = model.lazy)
-    # The output is `unsqueeze`, a view rather than an op result, so it has no
-    # entry of its own in the value table. `value` resolves it against the buffer
-    # it is a view of — the same thing `wan.jl`'s `rungraph` does.
-    return value(Ctx(vals, model.graph, (;), model.backend), only(model.graph.outputs))
+    # `call`: the plan was recorded at load by `planahead!`, so this finds it in
+    # the model's cache, writes the input into the buffer it was declared
+    # against and submits one recording. It used to hand-roll `planfor` and
+    # `replay!`, which is what `call` does and is the only way to drift from it.
+    #
+    # The output is an `unsqueeze`, a view rather than an op result — which used
+    # to mean it had no entry of its own and `value` had to resolve it against
+    # its parent. Declared, `emitgraph` resolves every output before it returns,
+    # so the plan's own output IS that view and there is nothing to chase.
+    return first(DNNKernels.call(model.model, "depthanything", model.input; dims = (;)))
 end
 
 # ---------------------------------------------------------------- the workload
@@ -234,20 +226,19 @@ end
 # a machine without either, it should just produce a package with nothing cached.
 #
 # The workload drives `depthmap!`, which is the whole call tree the editor uses —
-# the measurement that matters is `Lava.frozen_stats().misses == 0` on a *fresh*
+# the measurement that matters is `Lava.compile_stats().misses == 0` on a *fresh*
 # process, and a workload that runs a different path than the editor does leaves
 # the editor compiling on first use, which is the entire cost this package exists
 # to remove. SAM2Runner learned that the expensive way: its `runsam2` workload
 # still left 45 s on the first click because the editor goes through a closure
 # `runsam2` never touches.
 #
-# NOT `frozen_stats().misses == 0` alone, which reads stronger than it is: it
-# cannot distinguish the frozen cache working from the driver's own shader cache
-# having served everything, and its miss report identifies modules by the
-# *sampling* hash, so two differing in one byte count as one (`STATUS.md`,
-# cross-project). The claim this package makes is `Lava.no_pipeline_compilation`
-# reporting **0 refusals** — it empties `PIPELINE_CACHE` first, so a Julia-side
-# hit cannot mask a cold `VkPipelineCache`. Pair it with a control whose kernel
+# NOT `compile_stats().misses == 0` alone, which reads stronger than it is: it
+# counts SPIR-V compiles only, and says nothing about the driver building
+# pipelines from that SPIR-V. The claim this package makes is
+# `Mantle.no_pipeline_compilation` reporting **0 refusals** — it empties
+# `PIPELINE_CACHE` first, so a Julia-side hit cannot mask a cold
+# `VkPipelineCache`. Pair it with a control whose kernel
 # body is novel per RUN (a `Val{K}` from `RandomDevice`) or a green means
 # nothing; verified firing here at refused = 1.
 #
@@ -257,14 +248,14 @@ end
 @setup_workload begin
     if ready()
         try
-            backend = LavaBackend()
+            backend = Mantle.defaultbackend()
             # Model construction inside the workload, not in front of it:
             # `Model`'s last pass folds constant subgraphs by *running* them on
-            # the device, so building it outside leaves those dispatches
-            # unfrozen. RIFE showed this as a hard `misses == 9`; this graph has
+            # the device, which compiles kernels the workload should cover. RIFE
+            # showed building it outside as a hard `misses == 9`; this graph has
             # no constant subgraph today, and the placement is what keeps that
             # from silently mattering after a re-export.
-            @compile_workload KERNELS_VERSION begin
+            @compile_workload begin
                 model = depthanything(; backend)
                 img = KA.allocate(backend, RGB{Float32}, 256, 256)
                 fill!(img, RGB{Float32}(0.3f0, 0.5f0, 0.7f0))

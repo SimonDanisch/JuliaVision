@@ -80,26 +80,53 @@ tohost(x::Array) = x
 tohost(x::AbstractArray) = collect(x)
 
 """
-    weightkeys(g) -> Set{String}
+    declaredvalues(g, inputs, weights; dims, backend, overrides) -> Dict{String,Any}
 
-The `weights.safetensors` names a graph's ops actually read, following views to
-their parent: a transposed weight reaches a `mm` as a `:view` buffer, so
-scanning `op.ins` for `:weight` alone finds none of the projections in a
-transformer.
+Every buffer's value after ONE declared run, on the host.
+
+Layer-by-layer verification needs each intermediate to still hold what its own op
+wrote, and a transient does not: the placer aliases it the moment its last reader
+has run, which is the whole point of declaring liveness. `keepall` turns that off
+for this one run — every buffer gets storage of its own, at the cost of the sum of
+them all rather than the peak (5.68 GiB against ~1 for SAM 2's encoder at
+1024x1024). That is affordable once and not per call, which is why it is a
+keyword on `emitgraph` and not the default.
+
+`overrides` pins a buffer to a given value: its producing op is not emitted and
+the value is written in before the run. `verifygraph` uses it for a Bool
+predicate that flipped, so the ops downstream are still judged on their own
+arithmetic.
 """
-function weightkeys(g::Graph)
-    ks = Set{String}()
-    function walk(id)
-        b = get(g.buffers, id, nothing)
-        b === nothing && return
-        b.kind === :weight && !isempty(b.key) && push!(ks, b.key)
-        b.kind === :view && !isempty(b.of) && walk(b.of)
-        return
+function declaredvalues(g::Graph, inputs::AbstractDict, weights::AbstractDict;
+                        dims, backend=nothing, device=nothing,
+                        overrides::AbstractDict = Dict{String,Any}())
+    backend !== nothing && device !== nothing &&
+        throw(ArgumentError("pass either `device` or `backend`, not both"))
+    dev = M.todevice(device === nothing ? backend : device)
+    mantlegraph, emitctx = emitgraph(dev, g, residentweights(dev, g, weights), dims;
+                                     keepall = true, skip = keys(overrides))
+    for (id, x) in Iterators.flatten((inputs, overrides))
+        haskey(emitctx.res, id) || continue
+        dst = M.storage(emitctx.res[id])
+        copyto!(dst, reshape(convert(Array{eltype(dst)}, tohost(x)), size(dst)))
     end
-    for op in g.ops, i in op.ins
-        walk(i)
+    plan = M.Plan(mantlegraph)
+    M.record!(plan)
+    M.run!(plan)
+    M.waitidle(dev)
+    # Downloaded BEFORE `free!`, since freeing the plan returns the storage.
+    values = Dict{String,Any}()
+    for (id, r) in emitctx.res
+        # `Mantle.storage` is the identity on anything that is not a resource, so
+        # a host scalar and a resident weight come through unchanged.
+        values[id] = tohost(M.storage(r))
     end
-    ks
+    M.free!(plan)
+    # And the buffers the EMIT owns, which `free!(plan)` does not cover: under
+    # `keepall` every buffer in the graph is one. Every value above is already a
+    # host array, so nothing here still needs them.
+    freeowned!(emitctx)
+    return values
 end
 
 """
@@ -118,30 +145,26 @@ them covers every op type it uses for a sixteenth of the arithmetic, which is
 the difference between a CPU-backend check that finishes and one that does not.
 """
 function verifygraph(g::Graph, refs::AbstractDict, weights::AbstractDict;
-                     dims, backend=KernelAbstractions.CPU(),
+                     dims, backend=nothing, device=nothing,
                      atol=1e-4, rtol=1e-3, rtol16=3e-2, amplify=4.0, verbose=true)
+    backend !== nothing && device !== nothing &&
+        throw(ArgumentError("pass either `device` or `backend`, not both"))
+    dev = M.todevice(device === nothing ? (backend === nothing ? M.Device() : backend) : device)
     inputs = Dict{String,Any}()
     for (i, name) in enumerate(g.inputs)
         k = "$(g.name)/in$(i-1)"
         haskey(refs, k) || error("no reference input $k")
-        inputs[name] = toback(backend, refs[k])
+        # Host, not uploaded: an input is an owned buffer the declared graph
+        # holds and `declaredvalues` writes it with `copyto!`, so uploading here
+        # would only be downloaded again.
+        inputs[name] = refs[k]
     end
 
-    # `readsafetensors` returns host arrays and `execute!` does not upload —
-    # `Model` does that on the way in, and this entry point has no `Model`. Only
-    # the weights this graph names, so verifying a two-block prefix of a 2.4 GB
-    # encoder does not upload the other thirty blocks. A no-op when they are
-    # already resident, and when the backend is the CPU.
-    used = weightkeys(g)
-    weights = Dict{String,Any}(k => (k in used ? toback(backend, v) : v)
-                               for (k, v) in weights)
-
-    # With a workspace, so this checks the path that actually runs. Op bodies
-    # branch on `ctx.ws === nothing` — `native_layer_norm` centres into scratch
-    # when it has one and allocates when it does not — and verifying only the
-    # allocating branch leaves the shipped one unverified.
-    ws = Workspace(backend)
-    values = execute!(g, inputs, weights; dims, backend, ws)
+    # THE DECLARED PATH, which is the only path there is.
+    #
+    # `declaredvalues`, so the tool verifies what `Model` actually submits and
+    # not a second path with its own allocation.
+    values = declaredvalues(g, inputs, weights; dims, device = dev)
 
     # A flipped predicate changes the graph's behaviour discontinuously, so
     # everything after it diverges for a reason that is not a bug. Pin the tie
@@ -155,9 +178,10 @@ function verifygraph(g::Graph, refs::AbstractDict, weights::AbstractDict;
         eltype(got) === Bool || continue
         size(got) == size(refs[k]) || continue
         n = count(tohost(got) .!= refs[k])
-        n > 0 && (pinned[op.out] = toback(backend, refs[k]); flips[op.out] = n)
+        n > 0 && (pinned[op.out] = refs[k]; flips[op.out] = n)
     end
-    isempty(pinned) || (values = execute!(g, inputs, weights; dims, backend, ws, overrides=pinned))
+    isempty(pinned) || (values = declaredvalues(g, inputs, weights;
+                                                dims, device = dev, overrides = pinned))
 
     err = Dict{String,Float64}()          # per-buffer error carried so far
     # fp16 precision is transitive: once a value has passed through an fp16
@@ -170,17 +194,72 @@ function verifygraph(g::Graph, refs::AbstractDict, weights::AbstractDict;
         err[id] = 0.0
         half[id] = eltype(inputs[id]) === Float16
     end
+
+    # Constant-folded weights carry errors the op loop below cannot see: the
+    # fold happened at build time, so the buffer has no op and is never
+    # checked — but the reference dump may still name it, and ops downstream
+    # then inherit its error with no attribution (SAM 2's `clone_1`: torch
+    # folded it in fp16, we fold in fp32, and `add_8` two views later was
+    # flagged for the 0.0188 that entered here). Check the ones the refs name,
+    # record rather than flag — the dtype-aware gate in the op loop treats the
+    # inherited error as fp16-tainted, which is what it is.
+    for (id, b) in g.buffers
+        (b.kind === :weight && !isempty(b.key)) || continue
+        k = "$(g.name)/node/$id"
+        haskey(refs, k) || continue
+        w = get(weights, b.key, nothing)
+        w === nothing && continue
+        # `M.storage` because a resident weight is a `Mantle.Buffer`, which
+        # `tohost` passes through untouched: SAM 2's gate errored here, in
+        # `maxerr`'s `zip`, on the first folded weight its refs name.
+        got, want = tohost(M.storage(w)), refs[k]
+        (size(got) == size(want) && eltype(got) !== Bool && eltype(want) !== Bool) || continue
+        err[id] = maxerr(got, want)
+        half[id] = eltype(want) === Float16 || b.dtype === Float16
+    end
+
+    # Reffed VIEW buffers have the same invisibility: in a rewritten graph a
+    # view is buffer metadata, not an op, so the loop below never compares it —
+    # and a wrong selection (SAM 2's `select_9` picking a mask token) only
+    # surfaces ops later, as a GEMM "creating" rel-1.0 error. Resolve each
+    # reffed view through the same machinery execution uses and record its
+    # error, so attribution starts at the view instead of its consumer.
+    # Declared, a view is a resource like any other and `declaredvalues` has
+    # already downloaded it, so this is a lookup and not a rebuild of a Julia
+    # wrapper. A view a rewrite pass orphaned is simply absent from `res`,
+    # because nothing
+    # asked for it.
+    for (id, b) in g.buffers
+        b.kind === :view || continue
+        k = "$(g.name)/node/$id"
+        (haskey(refs, k) && haskey(values, id)) || continue
+        got, want = values[id], refs[k]
+        (size(got) == size(want) && eltype(got) !== Bool && eltype(want) !== Bool) || continue
+        err[id] = maxerr(got, want)
+        half[id] = eltype(want) === Float16 || b.dtype === Float16
+    end
     diffs = LayerDiff[]
     ties = Tuple{String,Int,Int}[]
     worst, worstid, checked = 0.0, "", 0
+    producer = Dict(op.out => op for op in g.ops)
 
-    # a view inherits its parent's error; a weight has none
+    # A view inherits its parent's error; a weight has none. An op the reference
+    # dump does not cover carries its inputs' error FORWARD — an unchecked node
+    # is not a fresh zero. Without that walk, an error that legitimately entered
+    # through a checked-and-passed fp16 node (SAM 2's `view_9`, held to rtol16)
+    # reappears at the first unchecked op downstream as if created there, and
+    # the growth gate flags an op that only reported what it was handed.
+    # Memoised into `err`: the graph is a DAG, so the naive walk is exponential.
     function inerr(id)
         haskey(err, id) && return err[id]
         b = get(g.buffers, id, nothing)
         b === nothing && return 0.0
         b.kind === :view && !isempty(b.of) && return inerr(b.of)
-        0.0
+        op = get(producer, id, nothing)
+        op === nothing && return 0.0
+        e = maximum((inerr(x) for x in op.ins); init = 0.0)
+        err[id] = e
+        e
     end
 
     function inhalf(id)
@@ -192,11 +271,41 @@ function verifygraph(g::Graph, refs::AbstractDict, weights::AbstractDict;
         false
     end
 
+    # Where each view chain ends, for the folded-activation repointing below.
+    viewroot = Dict{String,String}()
+    for (id, b) in g.buffers
+        b.kind === :view || continue
+        rid = b.of
+        while haskey(g.buffers, rid) && g.buffers[rid].kind === :view &&
+              !isempty(g.buffers[rid].of)
+            rid = g.buffers[rid].of
+        end
+        viewroot[id] = rid
+    end
+
     for (i, op) in enumerate(g.ops)
         k = "$(g.name)/node/$(op.out)"
         got = get(values, op.out, nothing)
         got === nothing && continue
         got isa Tuple && (got = got[1]; k = "$(g.name)/node/$(op.out).0")
+        # An op carrying a folded activation stores POST-activation values while
+        # the dump's `node/<op.out>` is pre-activation — comparing those flags a
+        # relu as "the GEMM zeroed half the vector" (SAM 2's `addmm_32`). The
+        # folded-away relu/gelu survives as an alias view with its own ref;
+        # compare against that.
+        if haskey(op.attrs, "act") || haskey(op.attrs, "epilogue")
+            for (id2, b2) in g.buffers
+                # Only `alias.default` views: the folds create exactly one, for
+                # the folded-away op's output. A plain reshape view of the same
+                # root holds PRE-activation values and its ref must not be used.
+                (b2.kind === :view && b2.viewop == "alias.default" &&
+                 get(viewroot, id2, "") == op.out) || continue
+                k2 = "$(g.name)/node/$id2"
+                haskey(refs, k2) || continue
+                k = k2
+                break
+            end
+        end
         haskey(refs, k) || continue
         got = tohost(got)
         want = refs[k]
@@ -272,15 +381,25 @@ end
 """
     coverage(graphpath) -> (implemented, missing)
 
-Which ATen ops in a graph have a `runop!` method, without executing it.
+Which ATen ops in a graph this library can DECLARE, without emitting anything.
+
+Declare, not run. This asked `runop!` — the eager library — while every caller
+had long since moved to the declared path, so it was answering about the half
+being deleted. A graph is runnable when `emitgraph` can place every one of its
+ops into a Mantle graph, and that is `emitop!` plus the [`NOISEOPS`](@ref
+NOISEOPS) `emitgraph` declares itself.
 """
 function coverage(g::Graph)
     impl, miss = String[], String[]
     for op in unique(o.aten for o in g.ops)
-        # the catch-all `::Val{T} where T` matches everything, so hasmethod is
+        if op in NOISEOPS
+            push!(impl, op)
+            continue
+        end
+        # the catch-all `::Val{A} where A` matches everything, so hasmethod is
         # useless here; the dispatched-on parameter is concrete only for a real
         # implementation
-        sig = Base.unwrap_unionall(which(runop!, Tuple{Ctx,Op,Val{Symbol(op)}}).sig)
+        sig = Base.unwrap_unionall(which(emitop!, Tuple{EmitCtx,Op,Val{Symbol(op)}}).sig)
         isconcretetype(sig.parameters[4]) ? push!(impl, op) : push!(miss, op)
     end
     (sort(impl), sort(miss))

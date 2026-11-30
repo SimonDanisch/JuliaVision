@@ -21,6 +21,8 @@ using JSON3
 
 @testset "KokoroRunner" begin
 
+include("test_stress_annotations.jl")
+
 @testset "number readings" begin
     @test numwords(0) == "zero"
     @test numwords(42) == "forty two"
@@ -111,6 +113,9 @@ k = Kokoro()
     @test length(ids) == 7
     # A character outside the vocabulary is dropped, not substituted.
     @test length(tokenize(k, "hˈɛlO☃")) == length(ids)
+    # That the artifact is the fp16 export is asserted in
+    # `test_assets_are_fp16.jl`, which counts buffers and convolutions rather
+    # than weight bytes and is the more precise check of the two.
 end
 
 @testset "alignment" begin
@@ -129,7 +134,12 @@ end
     else
         refs = readsafetensors(p)
         meta = JSON3.read(read(mp, String))
-        for key in sort(collect(String.(keys(meta))))
+        cases = sort(collect(String.(keys(meta))))
+        if "--software-gpu" in ARGS
+            # The shortest utterance still drives both the network and vocoder.
+            cases = [argmin(key -> (meta[Symbol(key)].nframes, key), cases)]
+        end
+        for key in cases
             m = meta[Symbol(key)]
             voice = String(split(key, "/")[2])
             # `noise = false` on BOTH sides: the vocoder's excitation noise is a

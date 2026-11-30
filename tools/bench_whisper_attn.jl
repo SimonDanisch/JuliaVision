@@ -11,7 +11,7 @@
 # BOUNDS-CHECKED path. `flashcm_tiling` also takes `clamp`, so the clamped call
 # may not even be choosing the same tiling.
 #
-# The alternative is the trick `Lava.gemm_padn` already applies to the GEMM's
+# The alternative is the trick `Mantle.gemm_padn` already applies to the GEMM's
 # N = 1500: pad the sequence to 1536 (= 24 * 64) and run UNCLAMPED. That is 2.4%
 # more arithmetic, which the comparison below charges to the padded arm honestly
 # by reporting achieved TF/s over each arm's OWN flop count.
@@ -40,11 +40,12 @@
 # 16 us and 116 us in consecutive runs".
 
 using DNNKernels, Lava, KernelAbstractions, Printf
+import Mantle
 const DK = DNNKernels
 const KA = KernelAbstractions
 include("measure.jl")
 
-back = LavaBackend()
+back = Mantle.Device()
 
 E, H, B = 64, 20, 1          # head dim, heads, batch — Whisper large-v3-turbo
 scale = 1.0f0 / sqrt(Float32(E))
@@ -63,7 +64,7 @@ end
 flops(L) = 2 * 2 * L * L * E * H * B      # QK' and PV, 2 flops per MAC
 
 function arm(L, clampattn)
-    ctx = DK.Ctx(back; ws = DK.Workspace(back), clampattn)
+    ctx = DK.Ctx(back; clampattn)
     q, k, v = operands(L)
     plan, k2, v2 = DK.sdpaplan(ctx, q, k, v, nothing)
     out = KA.allocate(back, Float32, E, L, H, B)

@@ -23,12 +23,11 @@ reference, with the worst logit difference alongside it to catch a near-miss
 that happens to threshold the same way.
 """
 
-using DNNKernels, KernelAbstractions, Statistics, Printf
+using DNNKernels, KernelAbstractions, Lava, Mantle, Statistics, Printf
 # `SAM2`, `encode`, `decode` and `prompt` moved from DNNKernels to SAM2Runner
 # (JuliaVision `5b59cd7`, "the model drivers leave the kernel library"). They are
-# model code, not kernels. This tool followed them here rather than through the
-# stale binding, which still *imported* under the old name and then failed with
-# `UndefVarError` at first use.
+# model code, not kernels. Imported from there and not from `DNNKernels`, where
+# the binding exists undefined and fails with `UndefVarError` at first use.
 using SAM2Runner: sam2model, sam2refs, encode, decode, prompt, ready
 using DNNKernels: toback
 const KA = KernelAbstractions
@@ -62,7 +61,7 @@ catch ex
     # `nvidia-smi` is simply absent on any non-NVIDIA machine, and that is the
     # whole reason this returns `nothing` instead of failing. Narrowed to that:
     # an nvidia-smi that IS present and answers something unparseable is a real
-    # problem, and used to come back as "VRAM unknown" like a missing binary.
+    # problem, and must not come back as "VRAM unknown" like a missing binary.
     ex isa Union{Base.IOError, SystemError, Base.ProcessFailedException} || rethrow()
     nothing
 end
@@ -72,8 +71,7 @@ const VRAM_CEILING = 1951        # 1756 MB PyTorch / 0.9
 
 mode = isempty(ARGS) ? "gpu" : lowercase(ARGS[1])
 backend = if mode == "gpu"
-    using Lava
-    LavaBackend()
+    Mantle.defaultbackend()
 else
     KA.CPU()
 end
@@ -159,8 +157,8 @@ this whole block died with an `UndefVarError` after the benchmark had already ru
 function settledlive(tries = 8)
     live = typemax(Int)
     for _ in 1:tries
-        Lava.trim_gpu_pool!()
-        l = Lava.gpu_memory_usage().live_bytes ÷ 2^20
+        Mantle.trim_gpu_pool!()
+        l = Mantle.gpu_memory_usage().live_bytes ÷ 2^20
         l == live && return l
         live = l
     end
@@ -180,6 +178,41 @@ e = timed(() -> encode(sam, image), 3, mode == "gpu" ? 20 : 1)
 d = timed(() -> decode(sam, feats, point, label), 3, mode == "gpu" ? 50 : 1)
 @printf("  encode  p50 %7.2f ms   min %7.2f\n", e.p50, e.min)
 @printf("  decode  p50 %7.2f ms   min %7.2f\n", d.p50, d.min)
+
+# What attention's coopmat2 kernel is worth on the model, in this session.
+#
+# The arm is selected by emptying `wggran` on the cached device caps, so the
+# planner decides as if this card had no workgroup-scope cooperative matrices —
+# the mechanism `DeviceCaps` documents, and one line instead of a flag threaded
+# through `Model` and `call`.
+#
+# **`s.plans[] = nothing` is the part that makes it a measurement.** `encode`
+# runs a BAKED Mantle plan: the first call records command buffers and every
+# later call replays them, so flipping the caps between two `encode`s changes
+# nothing at all and the two arms are the same recording. Written that way it
+# reported -0.1%, which is the noise between two identical replays and reads
+# exactly like "the new kernel is worth nothing". Dropping the plans forces each
+# arm to re-plan and re-bake, which is what actually differs.
+#
+# Alternating, same session: this card's run-to-run spread on one kernel is ~13%
+# and a cross-session comparison could not see a change smaller than that.
+# `Mantle.caps(backend)`: caps is a property of a device, so there is no
+# no-argument form.
+if mode == "gpu" && !isempty(Mantle.caps(backend).wggran)
+    full = Mantle.caps(backend)
+    function arm(withcm2)
+        Mantle.vk_context().caches.caps =
+            withcm2 ? full : Mantle.DeviceCaps(full; wggran = NTuple{4,Int}[])
+        sam.plans[] = nothing                 # re-plan and re-bake under this arm
+        encode(sam, image); KA.synchronize(backend)
+        timed(() -> encode(sam, image), 3, 20)
+    end
+    a1, b1, a2, b2 = arm(false), arm(true), arm(false), arm(true)
+    cm1, cm2 = min(a1.min, a2.min), min(b1.min, b2.min)
+    @printf("  encode  cm1 %7.2f ms   cm2 %7.2f ms   %+.1f%%  (attention kernel A/B)\n",
+            cm1, cm2, 100 * (cm2 - cm1) / cm1)
+    Mantle.vk_context().caches.caps = full
+end
 
 
 # Settled HERE, before the click loop, and printed further down. This process is
@@ -241,4 +274,35 @@ if isfile(base)
             b.decode_ms.p50, 100 * b.decode_ms.p50 / d.p50)
 else
     println("\n(no pytorch_baseline.json — run tools/sam2_pytorch_baseline.py)")
+end
+
+# Recorded, like the two Python harnesses record theirs. Without this our column
+# lived only in a terminal, so a comparison could quote the vendor's number from
+# a file and ours from memory.
+#
+# `sm_clock_mhz` for the same reason `sam2_pytorch_baseline.py` records it: this
+# part idles at 600 MHz and boosts past 2900, and two runs at different clocks
+# are not comparable. Missing rather than guessed when `rocm-smi` is absent.
+if mode == "gpu"
+    clock = try
+        m = match(r"(\d+)\s*Mhz", read(`rocm-smi --showclocks`, String))
+        m === nothing ? nothing : parse(Int, m.captures[1])
+    catch err
+        err isa Base.IOError || err isa Base.ProcessFailedException || rethrow()
+        nothing
+    end
+    out = joinpath(dirname(BASELINE), "lava_baseline.json")
+    open(out, "w") do io
+        DNNKernels.JSON3.pretty(io, Dict(
+            "runtime" => "lava",
+            "device" => string(Mantle.devicename(Mantle.todevice(backend))),
+            "res" => RES,
+            "sm_clock_mhz" => clock,
+            "encode_ms" => Dict("min" => e.min, "p50" => e.p50),
+            "decode_ms" => Dict("min" => d.min, "p50" => d.p50),
+            "click_ms" => Dict("min" => c.min, "p50" => c.p50),
+            "live_mib" => livemib,
+            "encoder_worst_relative" => encworst))
+    end
+    println("\nwrote $(relpath(out, pwd()))")
 end

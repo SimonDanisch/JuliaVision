@@ -11,24 +11,25 @@ The two halves are separate problems and need both mechanisms:
   * **Julia inference** — `execute!`, `runop!`, the broadcast machinery, the KA
     launch path. Measured at ~62 s for SAM 2's encoder, and the larger half.
     `PrecompileTools` keeps it in the package image.
-  * **SPIR-V** — 99 kernels. `Lava`'s frozen cache keys them on nothing but
-    their signature and `KERNELS_VERSION`, so they load without Julia inferring
-    anything to find them.
+  * **SPIR-V** — 99 kernels. Lava keeps each compiled kernel with its
+    `CodeInstance`, so the ones the workload compiles go into the package image
+    as well. An edited kernel recompiles on its own.
 
-`Lava.@compile_workload` runs both at once, which is why the workload is written
+`@compile_workload` covers both at once, which is why the workload is written
 once and not twice.
-
-**Bump [`KERNELS_VERSION`](@ref) after changing any kernel.** The frozen cache
-does not detect that for you — by design; see `Lava/src/runtime/frozen_cache.jl`.
 """
 module SAM2Runner
 
 using Lava, DNNKernels, KernelAbstractions, ColorTypes
+# The graphs run as Mantle plans — see `plansfor`. `import`, not `using`:
+# `Mantle.run!` and `Mantle.Buffer` collide with names here and in Base.
+import Mantle
+const M = Mantle
 using ColorTypes: RGB, red, green, blue
 # Through ColorTypes rather than as a direct dependency: the workload needs the
 # editor's exact frame element type and nothing else from FixedPointNumbers.
 const N0f8 = ColorTypes.FixedPointNumbers.N0f8
-using Lava: @setup_workload, @compile_workload
+using Mantle: @setup_workload, @compile_workload
 using LazyArtifacts
 # `Model`, `call` and `toback` are the graph-calling layer, which stays in the
 # kernel library. `SAM2`, `encode`, `decode`, `prompt` and `segment` are this
@@ -40,18 +41,10 @@ include("sam2.jl")
 
 export SAM2, encode, decode, prompt
 export segment, defaultmodel, unloadmodel!
-export SAM2Runner_VERSION, sam2model, runsam2, sam2segmenter
+export sam2model, runsam2, sam2segmenter
 export sam2graph, sam2weights, sam2refs, ready
 
 const KA = KernelAbstractions
-
-"""
-    KERNELS_VERSION
-
-`DNNKernels.KERNELS_VERSION`, shared with every other model on this runtime so a
-kernel frozen by one is a hit for the rest. Bump it there, not here.
-"""
-const KERNELS_VERSION = DNNKernels.KERNELS_VERSION
 
 """
     assetdir() -> String
@@ -76,22 +69,43 @@ A caller that just wants to segment a picture never fetches these.
 refsdir() = @artifact_str("sam2-large-refs")
 
 """
-    sam2model(; backend, dir, res, kw...) -> SAM2
+    sam2graphs() -> Dict{String,Graph}
+
+Both graphs, keyed the way `Model` and `m.graphs[...]` name them.
+
+This exists because `Model` takes loaded objects rather than paths: which
+artifact holds SAM 2, and which graphs it wants, are this package's knowledge
+and not the runtime's. Weights are [`sam2weights`](@ref), below. Internal for
+the same reason `assetdir` is — nothing outside this file may name the layout
+inside the artifact.
+"""
+sam2graphs() = Dict(n => loadgraph(joinpath(assetdir(), "$n.json"))
+                    for n in ("sam2_encoder", "sam2_decoder"))
+
+"""
+    sam2model(; backend, res, kw...) -> SAM2
 
 Load the model. Separate from [`runsam2`](@ref) so the workload can build it in
 `@setup_workload`, where the loading is *not* what is being cached.
 
-Anything else `SAM2` accepts is forwarded — `cacheinputs`, `replaydecode`,
-`segmenttie`. Those are policy on the model, and a caller building through this
-convenience constructor could not reach them at all; `SAM2` is immutable, so it
-could not set them afterwards either. That mattered the moment one of them had to
-be turned off: `replaydecode = false` is the way around the capture/replay fault
-(a garbage collection between two clicks makes the replay fault the device), and
-the editor had no way to ask for it.
+Anything else `SAM2` accepts is forwarded — `cacheinputs`, `segmenttie`. Those
+are policy on the model, and a caller building through this convenience
+constructor could not reach them at all; `SAM2` is immutable, so it could not set
+them afterwards either. (`cacheinputs` is inert, like `replaydecode`: the
+conversion it gated moved into `encode`.)
+
+`replaydecode` is accepted and inert: it switched off a capture of the decoder
+whose buffers a garbage collection between two clicks could free underneath it.
+The decoder is a recorded Mantle plan, which holds references to everything it
+names, so there is no such fault to work around.
 """
-function sam2model(; backend = LavaBackend(), dir::AbstractString = assetdir(),
-                     res::Int = 1024, kw...)
-    return SAM2(dir, joinpath(dir, "weights.safetensors"); backend, res, kw...)
+function sam2model(; backend = nothing, device = nothing, res::Int = 1024, kw...)
+    backend !== nothing && device !== nothing &&
+        throw(ArgumentError("pass either `device` or `backend`, not both"))
+    target = device === nothing ?
+             (backend === nothing ? Mantle.Device() : Mantle.todevice(backend)) :
+             Mantle.todevice(device)
+    return SAM2(sam2graphs(), sam2weights(); device = target, res, kw...)
 end
 
 # ── What callers outside this package may ask for ────────────────────────────
@@ -103,44 +117,45 @@ end
 # the references — so it asks for those, and `dir` is a config keyword whose
 # default is the artifact.
 #
-# This is the shape `BasicVSRRunner`, `DeepFilterRunner` and the rest already
-# use. The two ported runners had drifted from it, and the drift is what let
-# `DNNKernels`' tests reach in and build paths by hand.
+# This is the shape `BasicVSRRunner` and the other runners use. A
+# runner that drifts from it is one whose callers build paths by hand.
 
 """
-    sam2graph(name; dir = assetdir()) -> Graph
+    sam2graph(name) -> Graph
 
 An exported ATen graph by name — `"sam2_encoder"` or `"sam2_decoder"`. Throws
 with the path it looked in rather than returning `nothing` for the caller to trip
 over later.
 """
-function sam2graph(name::AbstractString; dir::AbstractString = assetdir())
+function sam2graph(name::AbstractString)
+    dir = assetdir()
     p = joinpath(dir, "$name.json")
     isfile(p) || throw(ArgumentError(
-        "SAM 2 graph `$name` not found at $p. Re-export and re-bind with " *
-        "`julia --project=. tools/make_artifacts.jl sam2-large`."))
+        "SAM 2: graph `$name` ($p) is missing from the `sam2-large` artifact, a packaging error (see JuliaVision's tools/README.md)."))
     return loadgraph(p)
 end
 
 """
-    sam2weights(; dir = assetdir()) -> Dict
+    sam2weights() -> Dict
 
 The exported state dict, keyed the way the graph's `:weight` buffers name it.
 """
-function sam2weights(; dir::AbstractString = assetdir())
+function sam2weights()
+    dir = assetdir()
     p = joinpath(dir, "weights.safetensors")
     isfile(p) || throw(ArgumentError("SAM 2 weights not found at $p"))
     return readsafetensors(p)
 end
 
 """
-    sam2refs(; dir = refsdir()) -> Dict
+    sam2refs() -> Dict
 
 The PyTorch reference activations, from the `sam2-large-refs` artifact. Test-only
 material, which is why it is a separate artifact: a caller that just wants to
 segment a picture never fetches 1.2 GB of fixtures.
 """
-function sam2refs(; dir::AbstractString = refsdir())
+function sam2refs()
+    dir = refsdir()
     p = joinpath(dir, "refs.safetensors")
     isfile(p) || throw(ArgumentError(
         "SAM 2 reference activations not found at $p — the `sam2-large-refs` " *
@@ -149,14 +164,14 @@ function sam2refs(; dir::AbstractString = refsdir())
 end
 
 """
-    ready(; dir = assetdir()) -> Bool
+    ready() -> Bool
 
 Whether the assets are installed. Workloads and tests both branch on this,
 because neither may fail on a machine that has not fetched the artifact.
 """
-ready(; dir::AbstractString = assetdir()) =
-    isfile(joinpath(dir, "weights.safetensors")) &&
-    isfile(joinpath(dir, "sam2_encoder.json"))
+ready() =
+    isfile(joinpath(assetdir(), "weights.safetensors")) &&
+    isfile(joinpath(assetdir(), "sam2_encoder.json"))
 
 """
     runsam2(model, image, points, labels; pick = :best) -> (mask, score)
@@ -191,12 +206,12 @@ Nearest-neighbour resample of `frame` into the model's square `res × res × 3`
 input buffer.
 
 Its own function, and `img` concretely typed, because it is 3.1 million
-iterations and the buffer used to reach it through a `Ref{Any}`. Every
-`img[i, j, c, 1] = …` was then a dynamically dispatched, boxed `setindex!`:
-**~740 ms per call**, three times the encode it feeds. The same loop with a
+iterations: reached through a `Ref{Any}`, every `img[i, j, c, 1] = …` is a
+dynamically dispatched, boxed `setindex!` at **~740 ms per call**, three times
+the encode it feeds. The same loop with a
 typed destination is 3.2 ms.
 
-That cost was invisible to every GPU profile — `Lava.with_dispatch_timing` says
+That cost was invisible to every GPU profile — `Mantle.with_dispatch_timing` says
 the encode is 98% GPU-bound and it is; this sits entirely outside it, in front.
 """
 function resizeto!(img::Array{Float32,4}, frame::AbstractMatrix, res::Integer)
@@ -220,7 +235,7 @@ A segmenter matching `VideoEditor.registersegmenter!`'s contract:
 `f(frame, points; key) -> Matrix{UInt8}`.
 
 Lives in this package rather than in a script so it can be *precompiled*. That
-is not tidiness: with the kernels frozen and this closure defined at the call
+is not tidiness: with the kernels compiled and this closure defined at the call
 site, the editor's first click still cost 41 s, 97% of it Julia inferring this
 function and everything it reaches. Code that is not in a package cannot be in a
 package image.
@@ -288,20 +303,21 @@ convenience form useless for the thing it is for.
 const DEFAULT_MODEL = Ref{Any}(nothing)
 
 """
-    defaultmodel(; backend = LavaBackend()) -> SAM2
+    defaultmodel(; backend = nothing, device = nothing) -> SAM2
 
 The shared model, built on first call. Throws with the path it looked in when
 the weights are not installed, rather than returning `nothing` for the caller to
 trip over later.
 """
-function defaultmodel(; backend = LavaBackend())
+function defaultmodel(; backend = nothing, device = nothing)
+    backend !== nothing && device !== nothing &&
+        throw(ArgumentError("pass either `device` or `backend`, not both"))
     m = DEFAULT_MODEL[]
     m === nothing || return m::SAM2
     dir = assetdir()
     isfile(joinpath(dir, "weights.safetensors")) || throw(ArgumentError(
-        "SAM 2.1 weights not found at $dir. Set JULIA_SAM2_ASSETS, or generate " *
-        "them with `uv run tools/export_sam2.py && uv run tools/convert_weights.py`."))
-    m = sam2model(; backend, dir)
+        "SAM 2.1: weights.safetensors ($dir) is missing from the `sam2-large` artifact, a packaging error (see JuliaVision's tools/README.md)."))
+    m = sam2model(; backend, device)
     DEFAULT_MODEL[] = m
     return m
 end
@@ -338,8 +354,8 @@ after that is the network.
 """
 function segment(image::AbstractMatrix, points::AbstractVector;
                             key = nothing, model::Union{Nothing,SAM2} = nothing,
-                            pick = :confident, backend = LavaBackend())
-    m = model === nothing ? defaultmodel(; backend) : model
+                            pick = :confident, backend = nothing, device = nothing)
+    m = model === nothing ? defaultmodel(; backend, device) : model
     seg = get!(SEGMENTERS, (objectid(m), pick)) do
         sam2segmenter(m; pick)
     end
@@ -386,16 +402,16 @@ end
 thresholded at zero — SAM's own convention, and why the decoder returns logits
 rather than probabilities.
 
-**This was the largest single cost of a click**, at 8.1 ms for 1920x1080 against
-3.3 for the decode itself, because the original wrote the interpolation out
-literally: two divides, two floors, four clamps and four scattered loads per
-output pixel, 2.07 million times. None of it varies the way the loop assumed —
-`x0`, `x1` and `tx` depend on `i` alone and are identical down every column, and
-for one output row the two source rows are fixed. So the x mapping is tabulated
-once, the two source rows are blended into a 256-long vector once per row, and
-the inner loop is two loads and two multiply-adds against a cache-resident
-vector. **8.10 -> 1.04 ms**, bit-identical output (checked over the full frame,
-both loop orders interleaved), and the click it sits in went 16.7 -> 4.6 ms.
+**The largest single cost of a click** if written out literally: two divides,
+two floors, four clamps and four scattered loads per output pixel, 2.07 million
+times, is 8.1 ms for 1920x1080 against 3.3 for the decode itself. None of that
+varies per pixel — `x0`, `x1` and `tx` depend on `i` alone and are identical
+down every column, and for one output row the two source rows are fixed. So the
+x mapping is tabulated once, the two source rows are blended into a 256-long
+vector once per row, and the inner loop is two loads and two multiply-adds
+against a cache-resident vector. **8.10 -> 1.04 ms**, bit-identical output
+(checked over the full frame, both loop orders interleaved), and the click it
+sits in goes 16.7 -> 4.6 ms.
 """
 function maskatframe(lg::AbstractMatrix, w::Integer, h::Integer)
     mw, mh = size(lg)
@@ -424,29 +440,32 @@ function maskatframe(lg::AbstractMatrix, w::Integer, h::Integer)
     return out
 end
 
-function __init__()
-    # Read the entries the workload froze. Recording stays off: a session that
-    # hits a kernel the workload missed should compile it and carry on, not
-    # quietly rewrite the frozen set under a version it was not built for.
-    Lava.use_frozen_kernels(KERNELS_VERSION)
-    return nothing
-end
-
 # ---------------------------------------------------------------- the workload
 #
 # Guarded on the assets and on a working device: precompilation must not fail on
 # a machine without either, it should just produce a package with nothing cached.
 # Anything thrown here would otherwise break `using SAM2Runner` for everyone.
+# Measured, so that nobody has to guess whether this block earns its 100 s of
+# precompile time. First `runsam2` on a cold process, instances still needing
+# inference:
+#
+#     without this workload   67 545 instances   228.8 s
+#     with it                  6 116 instances    52.3 s
+#
+# 91% of the instances and 77% of the inference, gone. What remains is the tail —
+# call shapes this block does not reach, not a failure of the mechanism.
 @setup_workload begin
     dir = assetdir()
     ready = isdir(dir) && isfile(joinpath(dir, "weights.safetensors")) &&
             isfile(joinpath(dir, "sam2_encoder.json"))
     if ready
         try
-            backend = LavaBackend()
-            model = sam2model(; backend, dir)
-            res = model.res
-            image = toback(backend, zeros(Float32, res, res, 3, 1))
+            # During package-image construction dependency `__init__` methods
+            # have not registered their probes yet. `Device()` is Mantle's
+            # platform-selected device and therefore works both there and at
+            # runtime without naming Vulkan or Metal.
+            backend = Mantle.Device()
+            res = 1024
 
             # The frame type the editor actually hands a segmenter, and the
             # point vector it actually builds. Small on purpose — the shape does
@@ -454,16 +473,36 @@ end
             frame = fill(RGB{N0f8}(0.4, 0.5, 0.6), 64, 48)
             points = [(0.5, 0.5, true), (0.25, 0.75, false)]
 
-            @compile_workload KERNELS_VERSION begin
+            @compile_workload begin
+                # Building the model is INSIDE the workload, and that is the
+                # point rather than an accident. Loading runs the graph's
+                # constant folding on the device — `arange`, `cumsum`, the
+                # `sin`/`cos` positional encodings, `repeatouter` — which is 46
+                # kernels. Left out of the package image they cost 37 s of every
+                # cold start, and it read as "loading weights is slow" because
+                # nothing attributed it.
+                model = sam2model(; backend)
+                image = toback(backend, zeros(Float32, res, res, 3, 1))
                 mask, score = runsam2(model, image)
                 # Force the results across the host boundary: the download path
                 # has kernels and specialisations of its own, and it is on every
                 # real call.
                 Array(mask)
+                # The four-argument form, which is what somebody with a picture
+                # and a click actually calls, and which the two-argument one does
+                # NOT reach: its centre prompt is built without going through
+                # `prompt`'s point encoding. Leaving it out left 46 kernels
+                # out of the package image — `arange_body`, `cumsum_body`,
+                # `repeatouter`, `safetrunc` and the scalar broadcasts around
+                # them — and they were recompiled in every process that ever ran
+                # this package, because a kernel compiled after precompilation
+                # is kept only for its session.
+                m2, _ = runsam2(model, image, [(0.5, 0.5), (0.25, 0.75)], [true, false])
+                Array(m2)
                 # And the path the EDITOR takes, which is a different one: the
                 # closure `sam2segmenter` returns specialises on the frame type,
                 # and `runsam2` above never reaches it. Leaving it out was worth
-                # 45 s on the first click even with the kernels frozen and every
+                # 45 s on the first click even with the kernels compiled and every
                 # method already in this package — being precompilable is not the
                 # same as being precompiled.
                 seg = sam2segmenter(model)
@@ -472,7 +511,15 @@ end
                 KA.synchronize(backend)
             end
         catch err
-            @warn "SAM2Runner: workload skipped; first use will compile" exception = err
+            # The catch is here so precompilation survives a machine with no
+            # driver, and the message must not imply anything milder than what
+            # happened: this workload runs the same code a caller runs, so if it
+            # threw for a reason other than a missing device, first use throws
+            # too, so a message reading "first use will compile" would hide a
+            # package that cannot build its plans at all.
+            @warn "SAM2Runner: workload FAILED, not skipped — unless this is a " *
+                  "machine without a working device, first use will throw the " *
+                  "same error" exception = (err, catch_backtrace())
         end
     else
         @info "SAM2Runner: no assets at $dir — nothing precompiled"

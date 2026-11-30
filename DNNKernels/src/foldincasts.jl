@@ -39,9 +39,9 @@ swamps. Take that number again on a quiet box before quoting it. It is the same
 trap `foldoutcasts` records: the serialised per-op table predicted ~10 ms here,
 and per-op tables over-attribute copies.
 
-**It does not save memory, which was the prediction and it was wrong.** The 91
-fp32 temporaries disappear and `planslab`'s buffer count drops 981 -> 890, but
-the peak is 261.25 MB either way: those temporaries were never what set it.
+**It does not save memory.** The 91 fp32 temporaries disappear and the buffer
+count drops 981 -> 890, but the peak is 261.25 MB either way: those temporaries
+are not what sets it.
 
 The norm's *output* dtype is unaffected: it comes from the graph's declaration
 via `tupledtype`, which is `Float32` for all 91, not from `eltype(a)`. That
@@ -73,7 +73,12 @@ dtype, and it takes its result's dtype from the graph rather than from its
 input. An op that does neither is not a candidate: the first makes the fold
 change the arithmetic, the second makes it change the result's type.
 """
-const WIDECAST_READERS = Set(["native_layer_norm.default"])
+# `_softmax` belongs here for the same reason `native_layer_norm` does:
+# `softmax_kernel!` keeps its max, its sum and its shared storage in `Float32`
+# whatever it is handed, so widening the input first tells it nothing. On a
+# grouped-query decode the scores are `(1, 8, 8, 1024)` and the cast reads 128 KB
+# to write 256 KB, twice a layer.
+const WIDECAST_READERS = Set(["native_layer_norm.default", "_softmax.default"])
 
 """Whether every value of `from` is exactly representable in `to`."""
 exactwidening(from::Type, to::Type) =
@@ -108,9 +113,9 @@ function foldincasts(g::Graph; enabled::Bool = true)
         length(rs) == 1 || continue
         only(rs).aten in WIDECAST_READERS || continue
 
-        # The cast's result becomes an alias of what it used to read, declared
-        # at the narrow dtype — the reader resolves through it and gets the
-        # buffer the producer already wrote.
+        # The cast's result becomes an alias of its own operand, declared at
+        # the narrow dtype: the reader resolves through it and gets the buffer
+        # the producer already wrote.
         buffers[cast.out] = Buffer(cast.out, :view, ib.shape, ib.dtype, "", (0, 0),
                                    cast.ins[1], "alias.default", ob.attrs)
         push!(drop, cast.id)

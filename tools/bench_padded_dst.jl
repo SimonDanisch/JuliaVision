@@ -43,14 +43,15 @@ ill-conditioned at — and the distance from *fp32* went the other way.
 """
 
 using Lava, DNNKernels, KernelAbstractions, Printf, Statistics, LinearAlgebra
-using DNNKernels: Ctx, Workspace, scratch!, matmul_coopmat!, MMCoopMatPlan,
+import Mantle
+using DNNKernels: Ctx, scratch!, matmul_coopmat!, MMCoopMatPlan,
                   mm_epilogue_kernel!, padcols_kernel!, readsafetensors, toback
 const KA = KernelAbstractions
 
 relrms(a, b) = sqrt(sum(abs2, Float64.(a) .- Float64.(b)) / sum(abs2, Float64.(b)))
 
-backend = LavaBackend()
-ctx = Ctx(backend; ws = Workspace(backend))
+backend = Mantle.Device()
+ctx = Ctx(backend)
 const D16 = normpath(joinpath(@__DIR__, "..", "gen", "graphs", "whisper-fp16"))
 W = readsafetensors(joinpath(D16, "weights.safetensors"))
 R = readsafetensors(joinpath(D16, "refs.safetensors"))
@@ -73,9 +74,9 @@ function oldroute!(ctx, out, A, B, bias, M, N, K, NP)
         Bp = scratch!(ctx, Float16, K, NP)
         padcols_kernel!(ctx.backend)(Bp, B, Val(K), N; ndrange = (K, NP))
     end
-    bs = Lava.coopmat_gemm_shape(M, NP, K)
+    bs = Mantle.coopmat_gemm_shape(M, NP, K)
     C = scratch!(ctx, Float32, M, NP, max(bs[2], 1))
-    Lava.coopmat_gemm!(C, A, Bp, M, NP, K; blk_split = bs, partials = C, reduce = false)
+    Mantle.coopmat_gemm!(C, A, Bp, M, NP, K; blk_split = bs, partials = C, reduce = false)
     mm_epilogue_kernel!(ctx.backend)(out, C, bias, identity, Val(M), Val(bs[2]),
                                      M * NP, M * N; ndrange = M * N)
     out

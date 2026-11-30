@@ -9,7 +9,7 @@ defined. `graph.jl` is the only thing above this file.
 """
 
 """
-    caps(backend) -> Lava.DeviceCaps
+    caps(device) -> M.DeviceCaps
 
 What the kernels need to know about the device they are about to run on,
 answered **once per context**, at construction, from a live device.
@@ -27,45 +27,24 @@ a device, so a second device must get its own answers.
 
 ## The type is Lava's
 
-This was a `DNNKernels.Device` struct assembled here out of eight separate Lava
-lookups. Every one of them was a question about the device, so the device is what
-answers them: `Lava.DeviceCaps` is now the record, and the version that lived
-here was a second copy of it that could drift — and did, holding
-`Lava.WORKGROUP_LIMIT[]`, a module-level `Ref(1024)` on Lava's side that claimed
-to be a query and was not.
+Every one of these is a question about the device, so the device is what answers
+them: `M.DeviceCaps` is the record, and a copy of it here would be a second
+record that can drift.
 
 What stays here is the one number that is *not* a device fact:
 [`launchgroup`](@ref), which is this library's measured default for `launch!`.
 
 ## Where the device comes from
 
-`Lava.caps(backend)` resolves a pinned backend to the context it was built with
-and an unpinned one to whichever is current.
-
-That path did not exist when this was written. `LavaBackend(ctx)` kept
-`ctx.default_bq` and **discarded `ctx`**, and a `BatchQueue` holds a
-`Vulkan.Device` rather than the `VkContext` that owns it — so there was no route
-at all from a backend to its device, and both project briefs asserted there was
-("the carrier already exists"). Adding the field was one line; finding that it
-was missing took running on a second vendor.
-
-So the caps read from a pinned backend describe **that** device, and two of them
-can be alive at once.
+The execution owner is passed in explicitly. A KernelAbstractions backend is a
+kernel-launch descriptor, not a general device handle; ROCm's is an empty value
+and cannot identify a HIP device, stream, pool or capability record.
 """
-caps(b::Lava.LavaBackend) = Lava.caps(b)
-
-"""
-Device facts for a backend that is not Lava's — the CPU verification path.
-
-Deliberately not "the RTX 4000 Ada's numbers minus the GPU bits": a CPU run must
-not take a tensor-core path, and the shared budget is a conservative fixed figure
-so that anything computed from it stays valid rather than merely plausible.
-
-This method is DNNKernels' and not Lava's on purpose. Lava answers for devices it
-owns; what a *non*-Vulkan backend should pretend to be is a question about this
-library's verification path, and only this library can answer it.
-"""
-caps(::Any) = Lava.DeviceCaps(false, 16, 1, 1, 48 * 1024, 1024, 0, 0)
+# Through Mantle, not `Lava.caps` directly: the backend's extension converts its
+# own record into the portable one, so this stays right when a second backend
+# exists and wrong-by-construction if it did the conversion here.
+caps(d::M.Device) = M.caps(d)
+caps(b::KernelAbstractions.Backend) = caps(M.todevice(b))
 
 """
     NoiseSource
@@ -87,8 +66,10 @@ abstract type NoiseSource end
 """
     RandomNoise(rng = Random.default_rng())
 
-The real thing, and the default. Drawn on the **host** and uploaded: Lava has no
-device RNG yet, so this is the honest implementation rather than the fast one.
+The real thing, and the default. The immediate executor draws from `rng` on the
+host. A declared graph uses `rng` once to seed a persistent device counter, then
+advances and expands that counter inside every replay so randomness is not
+frozen into the recorded plan.
 """
 struct RandomNoise{R} <: NoiseSource
     rng::R
@@ -124,14 +105,21 @@ The one number in a `Ctx`'s device record that Lava does not own. 256 is measure
 — it is a property of these kernels, not of the card — and the clamp is the part
 that is the device's.
 """
-launchgroup(dev::Lava.DeviceCaps) = min(256, dev.workgrouplimit)
+launchgroup(dev::M.DeviceCaps) = min(256, dev.workgrouplimit)
 
-"""
-The `VkContext` a backend runs on. Kept for the paths that need the context
-itself rather than what it can do; prefer [`caps`](@ref) for the latter.
-"""
-vkcontext(::Any) = nothing
-vkcontext(b::Lava.LavaBackend) = Lava.vk_context(b)
+@static if !Sys.isapple()
+    # Through `storage`, because an operand is now often a `Mantle.Buffer` —
+    # the pool region that owns the bytes — and every caller of this is asking
+    # about the BYTES: whether they are this backend's, dense, and therefore
+    # addressable by a cooperative-matrix kernel. A `Buffer` wrapping exactly
+    # such a region would answer `false` to the bare type test and decline a
+    # shape the kernel handles, which is what happened to the masked prefill
+    # and to `q8gemm_tiling`. `storage` is the identity on anything that is
+    # already an array.
+    islavaarray(x) = Mantle.storage(x) isa Mantle.LavaArray
+else
+    islavaarray(x) = false
+end
 
 """
     Diagnostics(; optimes, opdouble, opdoublefilter, planmisses, launches)
@@ -140,24 +128,18 @@ Per-run instrumentation. Every field is off by default and free when off: the
 cost of an inactive diagnostic is one `=== nothing` on a field of a struct the
 caller already holds.
 
-This was five module-level `Ref`s — `OPTIMES`, `OPDOUBLE`, `OPDOUBLEFILTER`,
-`PLAN_MISSES`, `LAUNCH_PROBE`. The defence for a global was that they must be
-reachable from a call stack that does not thread them, which described the old
-signatures rather than constraining anything: `Ctx` already reached all 62
-`runop!` methods, and the kernel entry points now take it in place of their
-`(backend, ws)` pair — one argument where there were two.
-
-What that buys, beyond the count: **two differently instrumented runs can exist
-in one process**, which is the whole point of a measurement object, and the tests
-no longer save and restore module state that a failure would leave flipped.
-
-    d = Diagnostics(optimes = Dict{String,Tuple{Int,Float64}}())
-    execute!(g, inputs, weights; dims, backend, diag = d)
-    sort(collect(d.optimes); by = x -> -x[2][2])
+Fields and not module-level `Ref`s: a `Ctx` reaches every kernel entry point it
+is handed to, so nothing has to be threaded through by hand. What that buys is
+**two differently instrumented runs in one process**, and tests that never save
+and restore module state a failure could leave flipped.
 
 A `Model` carries one from construction (`m.diag`), so instrumenting a whole
 `step!` is `m.diag.optimes = Dict{String,Tuple{Int,Float64}}()` and no signature
 changes.
+
+`optimes` and `opdouble` instrumented the INTERPRETED run and have nothing left
+to measure: `execute!` is gone and a recorded plan cannot attribute device time
+to a source-level op. `launches` and `planmisses` still answer.
 """
 Base.@kwdef mutable struct Diagnostics
     # ── `aten name => (count, milliseconds)`, by synchronising around every op.
@@ -203,7 +185,7 @@ Base.@kwdef mutable struct Diagnostics
     # as resident. This answers the question that one cannot: *which op* is still
     # allocating outside the plan, and how much. Getting SAM 2's encoder from
     # 1 649 MB of unplanned allocation per call to 106 MB was four rounds of
-    # reading this and `Lava.dump_alloc_trace()` together.
+    # reading this and `Mantle.dump_alloc_trace()` together.
     #
     # A miss is not automatically a bug: a tuple output the planner skips, or a
     # handler asking for a dtype the reservation was not sized for, both land
@@ -215,7 +197,7 @@ Base.@kwdef mutable struct Diagnostics
     # For finding launches that do not fill the device. A grid of 64 workgroups
     # on a 48-SM card leaves most of it idle however good the kernel is, and that
     # is invisible in a per-op timing table — it shows up only as one op being
-    # inexplicably slow. `Lava.with_dispatch_timing` says *which dispatch*; this
+    # inexplicably slow. `Mantle.with_dispatch_timing` says *which dispatch*; this
     # says *which launch site and what shape*.
     launches::Union{Nothing,Dict{Tuple{Dims,Dims},Tuple{Int,Dims}}} = nothing
 end
@@ -242,7 +224,8 @@ struct Ctx{B,N,S,P,W,L,R}
     graph::Graph
     dims::NamedTuple
     backend::B
-    dev::Lava.DeviceCaps          # what this backend's device can do — see `caps`
+    dev::M.DeviceCaps          # what this backend's device can do — see `caps`
+    runscalls::Bool            # whether this execution path may invoke libraries
 
     # ── Let an attention whose extents do not divide the tile take the fused
     # cooperative-matrix path anyway, padded and masked.
@@ -254,16 +237,33 @@ struct Ctx{B,N,S,P,W,L,R}
     # would go along at 50% waste and cost **+2.12 ms of encode** for nothing.
     # Measured interleaved in one process on the autocast export, which is the
     # only form that means anything for a 4 ms call on a shared card: decode
-    # 8.24 -> 4.22 ms with the clamp, encode 118.63 -> 120.75.
+    # 8.24 -> 4.22 ms with the clamp, encode 118.63 -> 120.75. (On an RTX 4000
+    # Ada; the Radeon 8060S APU runs the same encode in ~270 ms — 2.3x is the
+    # card, not a regression.)
     #
-    # This was a `Ref` that `sam2.jl` set around the decode and restored in a
-    # `finally`, defended on the grounds that "`flashcm_tiling` reads it six
-    # frames down, inside `runop!`". That is the same defence the five diagnostics
-    # `Ref`s made, and it has the same answer: `Ctx` already reaches every
-    # `runop!`. Being a field also removes the hazard the `finally` existed for —
-    # there is no longer any state that a decoder error could leave switched on
+    # A field and not a `Ref` a caller sets around the decode: `flashcm_tiling`
+    # reads it six frames down, inside `runop!`, and `Ctx` reaches every
+    # `runop!`. It also leaves no state a decoder error could leave switched on
     # for the next encode.
     clampattn::Bool
+
+    # ── May attention take the coopmat2 kernel?
+    #
+    # On, because it is measured faster on every shape it accepts — -27% on SAM
+    # 2's global attention blocks and -45% on the windowed ones — and it declines
+    # the rest (`flashcm2_tiling`).
+    #
+    # A field rather than a global for the reason `clampattn` is one: it is a
+    # property of a run. It is the kill switch for a newly routed kernel — the
+    # thing to flip first when attention looks wrong — and `test_flash_cm2.jl`
+    # asserts that flipping it really does hand the call back to `FlashCMPlan`,
+    # because an off switch nothing exercises is one that quietly stops working.
+    #
+    # It is NOT how the model-level A/B is done: `bench_sam2.jl` empties
+    # `wggran` on the device caps instead, which makes the whole planner decide
+    # as if the card had no workgroup-scope matrices, and needs no flag threaded
+    # through `Model` and `call`.
+    flashcm2::Bool
 
     # ── Where `rand`/`randn_like` get their values.
     #
@@ -287,6 +287,36 @@ struct Ctx{B,N,S,P,W,L,R}
     diag::Diagnostics             # per-run instrumentation, all off by default
 end
 
+"""
+    scratch!(ctx, T, dims...) -> array
+
+Working storage a kernel needs and no ATen graph names: the tensor-core
+convolution's im2col matrix, an fp32 GEMM destination, a plane per split-K
+split.
+
+**An immediate call allocates.** The declared path takes scratch from the graph
+instead — `scratch(emitctx, T, dims…)` is a `Transient.Buffer`, so `Place` sizes
+it against every other buffer in the graph and `Aliasing` hands its bytes on at
+its last use. That is strictly better and it is what a model does. What is left
+for this one is a kernel called DIRECTLY, with no graph to plan against: a unit
+test, and the `X!` half of the `X_launches`/`X!`/`X_dispatch!` split that lets a
+shape's kernel be chosen in one place and submitted two ways.
+
+`Workspace` was the third answer — a bump arena reset per op, because the
+interpreted run allocated per op and that drove Lava's pool into repeated
+`reclaim on OOM retry`. It went with the interpreted run, and the arena's reason
+went with it: nothing calls these in a loop any more.
+"""
+scratch!(::Nothing, backend, ::Type{T}, dims::Integer...) where {T} =
+    KernelAbstractions.allocate(backend, T, dims...)
+
+@inline scratch!(ctx::Ctx, ::Type{T}, dims::Integer...) where {T} =
+    scratch!(ctx.ws, ctx.backend, T, dims...)
+
+# Nothing to reset when there is no arena. A method rather than a
+# `ws === nothing` test at each call site.
+reset!(::Nothing) = nothing
+
 # `dev` is derived from `backend` and never passed in. It costs one query per
 # context — once per graph execution — and each of those reads a field Lava
 # filled at device creation, so it does not go near the driver on the hot path.
@@ -303,11 +333,23 @@ end
 # the graph path and the bare `Ctx(backend)`, not a combinatorial spread. And the
 # typing is load-bearing rather than tidiness — see the note above on `slab`,
 # where `::Any` put 3 948 CPU kernel specialisations into SAM 2's package image.
-function Ctx(values, graph, dims, backend;
+function Ctx(values, graph, dims, target;
              slab = nothing, plan = nothing, outid = Ref(""), ws = nothing,
              lazy = nothing, rec = nothing, diag::Diagnostics = Diagnostics(),
-             clampattn::Bool = false, noise::NoiseSource = RandomNoise())
-    Ctx(values, graph, dims, backend, caps(backend), clampattn, noise,
+             clampattn::Bool = false, flashcm2::Bool = true,
+             noise::NoiseSource = RandomNoise())
+    Ctx(values, graph, dims, M.todevice(target);
+        slab, plan, outid, ws, lazy, rec, diag, clampattn, flashcm2, noise)
+end
+
+function Ctx(values, graph, dims, dev::M.Device;
+             slab = nothing, plan = nothing, outid = Ref(""), ws = nothing,
+             lazy = nothing, rec = nothing, diag::Diagnostics = Diagnostics(),
+             clampattn::Bool = false, flashcm2::Bool = true,
+             noise::NoiseSource = RandomNoise())
+    backend = dev
+    Ctx(values, graph, dims, backend, caps(dev), M.runscalls(dev),
+        clampattn, flashcm2, noise,
         slab, plan, outid, ws, lazy, rec, diag)
 end
 

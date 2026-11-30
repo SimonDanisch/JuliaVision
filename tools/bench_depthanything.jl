@@ -1,3 +1,13 @@
+# SUPERSEDED, and it does not load. It runs the interpreted path over a
+# `planslab` slab, and `planslab`/`Workspace`/`scratchfor`/`recordplan` went with
+# the declared path. The slab is not droppable here -- see the note below on why
+# the graph needs it -- so the replacement is not a smaller edit but the DECLARED
+# path, where `Mantle.Place` does the placement `planslab` did:
+# `DNNKernels.verifygraph` for the verification (`tools/two_route_parity.jl` was
+# the other answer here and went with the interpreted runner it compared against),
+# `tools/bench_all.jl` for the timing. It also reads a local `gen/` export tree
+# rather than the artifact, so it cannot run on a machine that has not run the
+# exporter. Kept for the measurements in its header.
 """
 Depth Anything V2 Small: how long does one depth map take?
 
@@ -18,8 +28,8 @@ any more than it does at 1x.
 """
 
 using DNNKernels, KernelAbstractions, Lava, Printf, Statistics
-using DNNKernels: loadgraph, execute!, readsafetensors, toback,
-                  planslab, fusableset, Workspace, Model
+import Mantle
+using DNNKernels: loadgraph, execute!, readsafetensors, toback, fusableset, Workspace, Model
 const KA = KernelAbstractions
 
 const DIR = normpath(joinpath(@__DIR__, "..", "gen", "graphs", "depthanything"))
@@ -41,9 +51,9 @@ function timed(f, backend; n = 9, reps = 3)
     # 30 warm-up calls, not 3. Measured on the neural LUT classifier: the first
     # call after the clock ramp took 2 834 ms and calls 2-24 ran 7-20 ms before
     # settling at ~2 ms from call 25 on. A short warm-up therefore measures the
-    # ramp, and a median over it lands anywhere in a 5x band — which is exactly
-    # the run-to-run "noise" this file used to report on the small graph. Costly
-    # only where a call is cheap, which is where it matters.
+    # ramp, and a median over it lands anywhere in a 5x band, which is what
+    # run-to-run "noise" on a small graph is. Costly only where a call is cheap,
+    # which is where it matters.
     for _ in 1:30; f(); end; KA.synchronize(backend)
     ts = Float64[]
     for _ in 1:n
@@ -56,14 +66,15 @@ function timed(f, backend; n = 9, reps = 3)
     median(ts)
 end
 
-backend = LavaBackend()
+backend = Mantle.Device()
 isdir(DIR) || error("no export at $DIR — run `uv run tools/export_depthanything.py`")
 
 # Through `Model`, not `loadgraph`: it runs the host-side preparation passes
 # (fold, hoist, dropdead) that the editor's own path gets. Not a detail on this
 # model — 311 ops become 290 and the frame goes from 763.56 ms to 413.46 ms, so a
 # benchmark that skips them overstates the engine's cost by 1.8x.
-model = Model(DIR, joinpath(DIR, "weights.safetensors");
+model = Model(Dict("depthanything" => loadgraph(joinpath(DIR, "depthanything.json"))),
+              readsafetensors(joinpath(DIR, "weights.safetensors"));
               names = ["depthanything"], backend)
 graph = model.graphs["depthanything"]
 weights = model.weights
@@ -73,7 +84,7 @@ img = toback(backend, ref["input"])
 
 plan = planslab(graph, (;))
 slab = KA.allocate(backend, UInt8, max(plan.bytes, 1))
-ws = Workspace(backend)
+ws = nothing
 lazy = fusableset(graph)
 inputs = Dict{String,Any}("x" => img)
 

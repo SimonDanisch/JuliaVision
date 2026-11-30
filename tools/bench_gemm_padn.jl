@@ -8,10 +8,9 @@ Three arms, **interleaved on one clock plateau**, because two `bench` calls are
 two measurements of two different clock states and comparing them has produced
 wrong numbers here before (`tools/measure.jl`):
 
-  * `tile`  — `NP = cld(N, 16) * 16`, the old rounding, and with it the fp32
-              scratch + `mm_epilogue_kernel!` that a padded destination used to
-              require. This is what shipped.
-  * `block` — `NP = Lava.gemm_padn(...)`, same fp32 route, so the difference
+  * `tile`  — `NP = cld(N, 16) * 16`, tile rounding, with the fp32 scratch +
+              `mm_epilogue_kernel!` a padded destination needs that way.
+  * `block` — `NP = Mantle.gemm_padn(...)`, same fp32 route, so the difference
               against `tile` is the KERNEL alone: 1504 divides no tiling's block
               and lands on the register-blocked kernel, 1536 is 12 x 128 and
               reaches the staged one.
@@ -29,13 +28,14 @@ move — which is the check that the shape-level numbers mean anything.
 """
 
 using Lava, DNNKernels, KernelAbstractions, Printf, Statistics
-using DNNKernels: Ctx, Workspace, scratch!, matmul_coopmat!, MMCoopMatPlan,
+import Mantle
+using DNNKernels: Ctx, scratch!, matmul_coopmat!, MMCoopMatPlan,
                   mm_epilogue_kernel!, padcols_kernel!
 const KA = KernelAbstractions
 include(joinpath(@__DIR__, "measure.jl"))
 
-backend = LavaBackend()
-ctx = Ctx(backend; ws = Workspace(backend))
+backend = Mantle.Device()
+ctx = Ctx(backend)
 
 "The route that shipped: pad `B`, GEMM into fp32 scratch, epilogue back down."
 function oldroute!(ctx, out, A, B, bias, M, N, K, NP)
@@ -44,10 +44,10 @@ function oldroute!(ctx, out, A, B, bias, M, N, K, NP)
         Bp = scratch!(ctx, Float16, K, NP)
         padcols_kernel!(ctx.backend)(Bp, B, Val(K), N; ndrange = (K, NP))
     end
-    blk_split = Lava.coopmat_gemm_shape(M, NP, K)
+    blk_split = Mantle.coopmat_gemm_shape(M, NP, K)
     splitk = blk_split[2]
     C = scratch!(ctx, Float32, M, NP, max(splitk, 1))
-    Lava.coopmat_gemm!(C, A, Bp, M, NP, K; blk_split, partials = C, reduce = false)
+    Mantle.coopmat_gemm!(C, A, Bp, M, NP, K; blk_split, partials = C, reduce = false)
     mm_epilogue_kernel!(ctx.backend)(out, C, bias, identity, Val(M), Val(splitk),
                                      M * NP, M * N; ndrange = M * N)
     out
@@ -67,10 +67,10 @@ for (label, M, N, K, count) in SHAPES
     out = KA.allocate(backend, Float16, M, N)
 
     ntile = cld(N, 16) * 16
-    nblk  = Lava.gemm_padn(M, N, K)
+    nblk  = Mantle.gemm_padn(M, N, K)
     @printf("\n%s   tile -> %d, block -> %d\n", label, ntile, nblk)
-    println("  tiling at tile-padding : ", Lava.gemm_tiling(M, ntile, K))
-    println("  tiling at block-padding: ", Lava.gemm_tiling(M, nblk, K))
+    println("  tiling at tile-padding : ", Mantle.gemm_tiling(M, ntile, K))
+    println("  tiling at block-padding: ", Mantle.gemm_tiling(M, nblk, K))
 
     # Ten per sample: one of these is ~0.1-1 ms and `gpustate()` costs ~20 ms.
     f_tile() = for _ in 1:10; DNNKernels.reset!(ctx.ws)
@@ -93,8 +93,12 @@ for (label, M, N, K, count) in SHAPES
         println(r)
         total[i] += r.median / 10 * count
     end
+    # `ratio`, not a hand-written division: it refuses arms from different
+    # processes, arms whose clocks disagree, and arms the gate emptied. Dividing
+    # `.median` by hand is how a cross-session pair got reported as 1.01x and
+    # working code was reverted on it — see measure.jl.
     @printf("  kernel alone %.2fx,  with the destination %.2fx\n",
-            rs[1].median / rs[2].median, rs[1].median / rs[3].median)
+            ratio(rs[1], rs[2]), ratio(rs[1], rs[3]))
 end
 
 @printf("\nweighted over the encoder's 192 matmuls: tile %.1f ms, block %.1f ms, now %.1f ms (%.2fx)\n",

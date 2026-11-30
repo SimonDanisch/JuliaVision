@@ -1,3 +1,13 @@
+# SUPERSEDED, and it does not load. It runs the interpreted path over a
+# `planslab` slab, and `planslab`/`Workspace`/`scratchfor`/`recordplan` went with
+# the declared path. The slab is not droppable here -- see the note below on why
+# the graph needs it -- so the replacement is not a smaller edit but the DECLARED
+# path, where `Mantle.Place` does the placement `planslab` did:
+# `DNNKernels.verifygraph` for the verification (`tools/two_route_parity.jl` was
+# the other answer here and went with the interpreted runner it compared against),
+# `tools/bench_all.jl` for the timing. It also reads a local `gen/` export tree
+# rather than the artifact, so it cannot run on a machine that has not run the
+# exporter. Kept for the measurements in its header.
 """
 Whisper large-v3-turbo's encoder on Lava, against the PyTorch reference.
 
@@ -44,9 +54,9 @@ by more than either differs from fp32 — see the block of comment at the gate.
 """
 
 using DNNKernels, KernelAbstractions, Printf, Statistics
+import Mantle
 using LinearAlgebra: dot
-using DNNKernels: readsafetensors, verifygraph, coverage, toback, Model, call, loadgraph,
-                  Workspace
+using DNNKernels: readsafetensors, verifygraph, coverage, toback, Model, call, loadgraph
 const KA = KernelAbstractions
 
 mode = "gpu"
@@ -62,7 +72,7 @@ isfile(joinpath(DIR, "refs.safetensors")) || error(
 
 backend = if mode == "gpu"
     using Lava
-    LavaBackend()
+    Mantle.Device()
 else
     KA.CPU()
 end
@@ -143,11 +153,12 @@ for (name, gg) in (("prefix (blocks 0-1)", prefix(g, "add_4")), ("all 617 ops", 
             push!(bad, name)
         end
     end
-    mode == "gpu" && (GC.gc(true); Lava.trim_gpu_pool!())
+    mode == "gpu" && (GC.gc(true); Mantle.trim_gpu_pool!())
 end
 
 println("\n=== end to end, through Model (rewritten graph, planned slab) ===")
-m = Model(DIR, joinpath(DIR, "weights.safetensors"); names = ["whisper"], backend)
+m = Model(Dict("whisper" => loadgraph(joinpath(DIR, "whisper.json"))),
+          readsafetensors(joinpath(DIR, "weights.safetensors")); backend)
 @printf("  %d ops after rewrite, %.3f GiB resident\n",
         length(m.graphs["whisper"].ops), sum(sizeof, values(m.weights)) / 2^30)
 mel = toback(backend, refs["whisper/in0"])
@@ -191,7 +202,7 @@ prec == "fp32" && relrms > 1e-3 && push!(bad, "e2e")
 # their attention decompositions differ, so the graph's own output node exists in
 # only one of them.
 if prec == "fp16"
-    ws = Workspace(backend)
+    ws = nothing
     gg = m.graphs["whisper"]
     vals = DNNKernels.execute!(gg, Dict{String,Any}(gg.inputs[1] => mel), m.weights;
                                dims = (;), backend, ws)

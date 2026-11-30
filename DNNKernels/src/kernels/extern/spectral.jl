@@ -2,7 +2,7 @@
 Spectral front ends: the STFT and the mel spectrogram every audio model here
 starts with.
 
-The transform itself lives in Lava (`Lava.fft!`, `Lava.rfft`, `Lava.stft`,
+The transform itself lives in Lava (`Lava.fft!`, `Mantle.rfft`, `Mantle.stft`,
 ported from VkFFT) for the same reason `mul!` does — it is an array primitive,
 not a neural-network one, and the graphics side wants it too. What is here is the
 model-facing layer: the entry points take a `Ctx`, so they compose with the rest
@@ -17,7 +17,7 @@ Worth stating because it drove the whole design of the Lava side:
     DeepFilterNet3   n_fft = 960  = 2^6 * 3 * 5
     Demucs htdemucs  n_fft = 4096 = 2^12
 
-Only the last is a power of two. `Lava.fftany!` dispatches to a mixed-radix plan
+Only the last is a power of two. `Mantle.fftany!` dispatches to a mixed-radix plan
 for the other two — `400 -> (8,5,5,2)`, `960 -> (8,8,5,3)`.
 """
 
@@ -31,7 +31,7 @@ this library's convention — every kernel entry point takes one — and carries
 backend the transform runs on.
 """
 function stft(ctx::Ctx, x, nfft::Int, hop::Int, window; center::Bool = true)
-    return Lava.stft(x, nfft, hop, window; center)
+    return Mantle.stft(x, nfft, hop, window; center)
 end
 
 """
@@ -86,7 +86,7 @@ function melfilters(nmels::Int, nfreq::Int, sr::Real;
 end
 
 """
-    logmelspectrogram(ctx, audio, filters; nfft, hop, window, droplast = true) -> AbstractArray
+    logmelspectrogram(backend, audio, filters; nfft, hop, window, droplast = true) -> AbstractArray
 
 Whisper's front end: STFT, magnitude squared, mel projection, log10, then the
 two clamps that make it a bounded input.
@@ -106,17 +106,25 @@ here rather than at the call site: handing a `Matrix` to a device `mul!` reaches
 "passing non-bitstype argument … `Memory{Float32}` is not isbits" — an error that
 names the broadcast machinery and not the array that should not have been there.
 """
-function logmelspectrogram(ctx::Ctx, audio, filters;
+function logmelspectrogram(backend, audio, filters;
                            nfft::Int = 400, hop::Int = 160, window = nothing,
                            droplast::Bool = true)
-    backend = ctx.backend
-    w = window === nothing ? Lava.hannwindow(backend, nfft) : window
-    S = Lava.stft(audio, nfft, hop, w; center = true)
+    # The BACKEND, not a `Ctx`. Nothing here launches a kernel of its own: the
+    # STFT, the magnitude, the mel projection and the two clamps are Mantle's
+    # array layer, and a `Ctx` was only ever carried to be asked for `.backend`.
+    w = window === nothing ? Mantle.hannwindow(backend, nfft) : window
+    S = Mantle.stft(audio, nfft, hop, w; center = true)
     nb, nt = size(S)
     keep = droplast ? nt - 1 : nt
     mag = abs2.(view(S, :, 1:keep))                 # (nfreq, frames), real
-    F = toback(backend, filters)
-    mel = F * mag                                   # (nmels, frames)
+    # A host table uploads to a `Mantle.Buffer`, which is a resource and not an
+    # array, so `F * mag` had no method and Whisper's transcription stopped here.
+    # `storage` is the array over it, and it does NOT keep the `Buffer` alive: a
+    # dropped `Buffer` retires its region from its finalizer, and a GC between
+    # the upload and the multiply submitting would have it read retired memory.
+    # Held across the submit; retirement after that waits for the device.
+    Fb = toback(backend, filters)
+    mel = GC.@preserve Fb Mantle.storage(Fb) * mag  # (nmels, frames)
     ls = log10.(max.(mel, 1.0f-10))
     ls = max.(ls, maximum(ls) - 8.0f0)
     return (ls .+ 4.0f0) ./ 4.0f0

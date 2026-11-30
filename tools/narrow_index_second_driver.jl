@@ -25,6 +25,7 @@ comparable and the result means nothing.
 """
 
 using Lava, KernelAbstractions
+import Mantle
 const KA = KernelAbstractions
 
 @kernel function narrow_index!(dest, bc, cis, n)
@@ -49,8 +50,8 @@ function exact(be, sz)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    be = LavaBackend()
-    println("device: ", Lava.vk_context().device_name)
+    be = Mantle.Device()
+    println("device: ", Mantle.vk_context().device_name)
     r2 = exact(be, (5, 5))
     r3 = exact(be, (5, 5, 3))
     println("  rank 2 (control, must be exact) : ", r2 ? "exact" : "WRONG")

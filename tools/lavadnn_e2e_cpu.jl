@@ -1,3 +1,4 @@
+import MatAnyoneRunner
 """
 End-to-end driver check on the CPU backend, against PyTorch's own alpha.
 
@@ -22,15 +23,18 @@ function main(precision = "fp32")
     ref = collect(view(alpha, 1, :, :))
 
     m = with_logger(ConsoleLogger(stderr, Logging.Debug)) do
-        Model(joinpath(GEN, "graphs", "aten-$precision"),
-              joinpath(GEN, "weights.safetensors"))
+        Model(Dict(n => loadgraph(joinpath(GEN, "graphs", "aten-$precision", "$n.json"))
+                   for n in ("encode_image", "transform_key", "encode_mask_deep",
+                             "encode_mask_shallow", "pixel_fusion", "pred_uncertainty",
+                             "segment", "readout_query")),
+              readsafetensors(joinpath(GEN, "weights.safetensors")))
     end
-    s = DNNKernels.initstate(m, size(img, 1), size(img, 2))
-    DNNKernels.step!(m, s, img; mask = collect(mask))
+    s = MatAnyoneRunner.initstate(m, size(img, 1), size(img, 2))
+    MatAnyoneRunner.step!(m, s, img; mask = collect(mask))
     for _ in 1:3
-        DNNKernels.step!(m, s, img; firstframe = true)
+        MatAnyoneRunner.step!(m, s, img; firstframe = true)
     end
-    a = DNNKernels.step!(m, s, img)
+    a = MatAnyoneRunner.step!(m, s, img)
 
     err = abs.(a .- ref)
     mean = sum(err) / length(err)

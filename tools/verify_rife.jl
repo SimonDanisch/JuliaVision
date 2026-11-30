@@ -1,3 +1,13 @@
+# SUPERSEDED, and it does not load. It runs the interpreted path over a
+# `planslab` slab, and `planslab`/`Workspace`/`scratchfor`/`recordplan` went with
+# the declared path. The slab is not droppable here -- see the note below on why
+# the graph needs it -- so the replacement is not a smaller edit but the DECLARED
+# path, where `Mantle.Place` does the placement `planslab` did:
+# `DNNKernels.verifygraph` for the verification (`tools/two_route_parity.jl` was
+# the other answer here and went with the interpreted runner it compared against),
+# `tools/bench_all.jl` for the timing. It also reads a local `gen/` export tree
+# rather than the artifact, so it cannot run on a machine that has not run the
+# exporter. Kept for the measurements in its header.
 """
 RIFE 4.26 on Lava: does the interpolated frame agree with PyTorch?
 
@@ -29,8 +39,8 @@ the same bytes. A torch `(1, 3, H, W)` is a Julia `(W, H, 3, 1)` already.
 """
 
 using DNNKernels, KernelAbstractions, Printf, Statistics, Lava
-using DNNKernels: loadgraph, execute!, readsafetensors, toback,
-                  planslab, fusableset, Workspace
+import Mantle
+using DNNKernels: loadgraph, execute!, readsafetensors, toback, fusableset, Workspace
 const KA = KernelAbstractions
 
 # `tools/` is symlinked from the workspace root, and `@__DIR__` does not resolve
@@ -38,7 +48,7 @@ const KA = KernelAbstractions
 const DIR = normpath(joinpath(@__DIR__, "..", "gen", "graphs", "rife"))
 
 mode = isempty(ARGS) ? "gpu" : lowercase(ARGS[1])
-backend = mode == "gpu" ? LavaBackend() : KA.CPU()
+backend = mode == "gpu" ? Mantle.Device() : KA.CPU()
 
 isdir(DIR) || error("no export at $DIR — run `uv run tools/export_rife.py`")
 
@@ -54,11 +64,11 @@ w = Dict{String,Any}(k => toback(backend, v) for (k, v) in weights)
 
 inputs = Dict{String,Any}("imgs" => imgs, "timestep" => tstep)
 
-# The slab is not an optimisation here, it is what makes the graph run at all.
+# Placement is not an optimisation here, it is what makes the graph run at all.
 # Unplanned, every one of the 645 buffers stays live for the whole graph and
-# 1920x1152 fp32 intermediates sum to more than this card has — the first attempt
-# died at "4973 MiB live across 18 buffers" with 5135 MiB of budget. `planslab`
-# places them by lifetime so the transients reuse each other's bytes.
+# 1920x1152 fp32 intermediates sum to more than this card has: "4973 MiB live
+# across 18 buffers" against 5135 MiB of budget. Placed by lifetime, the
+# transients reuse each other's bytes.
 plan = planslab(graph, (;))
 slab = KA.allocate(backend, UInt8, max(plan.bytes, 1))
 @printf("slab: %.1f MiB planned\n", plan.bytes / 2^20)

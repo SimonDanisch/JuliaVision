@@ -5,8 +5,8 @@ and which are genuinely paired.
 ## The regression this exists to stop
 
 Torch pairs index tensors by broadcasting them against each other; Julia's
-`x[i, j]` crosses them. Those are different functions, and `runop!` used to spell
-the torch one as the Julia one — right for a single index, wrong for two, and it
+`x[i, j]` crosses them. Those are different functions, and spelling the torch
+one as the Julia one is right for a single index, wrong for two, and
 surfaced as a `BoundsError` in Kokoro's ALBERT mask rather than as a wrong
 answer.
 
@@ -30,8 +30,9 @@ checking against an explicit per-element loop rather than against either
 implementation.
 """
 
-using Test, DNNKernels, SAM2Runner, KokoroRunner
+using Test, DNNKernels
 const DK = DNNKernels
+isdefined(Main, :Fixtures) || include("fixtures.jl")
 
 """
 Torch's semantics, written out: broadcast the index tensors, then take one
@@ -77,8 +78,8 @@ end
         @test DK.indexseparable([2, 3], [rand(1:4, 5), rand(1:4, 1, 6)])
         # `dims` MUST arrive ascending. Reversing the axes of a torch spec walks
         # the Julia dims backwards, so `runop!` sorts before calling this — and
-        # unsorted the pairing is transposed and this reads false, which is
-        # exactly how SAM 2 failed on the first attempt at the fix.
+        # unsorted the pairing is transposed and this reads false, which is how
+        # SAM 2 fails if the predicate sorts.
         @test !DK.indexseparable([2, 1], [rand(1:7, 1, 256), rand(1:7, 256)])
     end
 
@@ -100,23 +101,17 @@ end
         @test size(x[a, b, :, :]) == (8, 8, 5, 2)
     end
 
-    # Against the REAL graphs, because the regression was not that the predicate
-    # was wrong — it was that nobody asked whether a shipped model produced the
-    # form being refused. This is the assertion that would have caught it, and it
+    # Against the REAL graphs, because the question is not only whether the
+    # predicate is right but whether a shipped model produces the form being
+    # refused. This is the assertion that catches that, and it
     # costs no device: every shape it needs is declared in the graph.
     @testset "every index.Tensor in a shipped graph is handled" begin
         checked = 0
-        for (pkg, ready, graphs) in
-            (("SAM 2", SAM2Runner.ready(),
-              () -> [SAM2Runner.sam2graph(n) for n in ("sam2_encoder", "sam2_decoder")]),
-             ("Kokoro", KokoroRunner.ready(),
-              () -> [DK.loadgraph(joinpath(KokoroRunner.assetdir(), "$n.json"))
-                     for n in ("kokorotext", "kokorovoc")]))
-            if !ready
-                @info "$pkg's artifact is not installed; skipping"
-                @test_skip ready
-                continue
-            end
+        for (pkg, graphs) in
+            (("SAM 2", () -> [Fixtures.sam2(n)
+                                for n in ("sam2_encoder", "sam2_decoder")]),
+             ("Kokoro", () -> [Fixtures.kokoro(n)
+                                 for n in ("kokorotext", "kokorovoc")]))
             for g in graphs(), op in g.ops
                 op.aten == "index.Tensor" || continue
                 x = g.buffers[op.ins[1]]
@@ -155,4 +150,72 @@ end
         @test DK.indexseparable([1, 2], [r, c])
         @test x[vec(r), vec(c), :] == torchindex(x, [1, 2], [r, c], (1, 3))
     end
+end
+
+# ── The separable gather on the device ─────────────────────────────────────────
+#
+# Everything above is the routing. This runs `indexgather!`, which until
+# 2026-09-26 decomposed each output index with 64-bit `%` and `÷` by runtime
+# extents: RADV expands a 64-bit division in software, and the Qwen-Image 2.1
+# VAE's 2x upsample of 512x512x288 took 94 ms there against 16.5 on ROCm. It is
+# `Mantle.cart32` over `FastDiv32` extents with the source offset in `Int32` now,
+# 12 ms, and these cases pin the answer on every backend.
+import Mantle
+
+"Emit one `index.Tensor` gathering `x` by `idxs` (torch-order `spec`) on `dev`, run it."
+function devicegather(dev, x, idxs::Dict, spec, od)
+    g = Mantle.Graph(dev)
+    res = Dict{String,Any}("x" => Mantle.Buffer(dev, x), "y" => Mantle.Buffer(dev, eltype(x), od))
+    for (k, v) in idxs
+        res[k] = Mantle.Buffer(dev, v)
+    end
+    op = DK.Op("y", "index.Tensor", vcat(["x"], collect(keys(idxs))), "y",
+               Dict{String,Any}("arg1" => spec))
+    emitctx = DK.EmitCtx(DK.Graph("y", String[], String[], String[],
+                                  Dict{String,DK.Buffer}(), String[], DK.Op[],
+                                  Vector{Vector{String}}()),
+                         g, dev, NamedTuple(), res, Set{String}(), Ref("y"), Any[],
+                         Dict{String,Any}())
+    DK.emitop!(emitctx, op, Val(Symbol("index.Tensor")))
+    plan = Mantle.Plan(g)
+    Mantle.record!(plan)
+    gathers = [d for pp in plan.passes for d in pp.pass.dispatches if d.kernel === DK.indexgather!]
+    Mantle.run!(plan)
+    Mantle.waitidle(dev)
+    got = Array(Mantle.storage(res["y"]))
+    Mantle.free!(plan)
+    foreach(Mantle.free!, values(res))
+    return got, gathers
+end
+
+function devicegathers(be)
+    dev = Mantle.todevice(be)
+    @testset "the separable gather on $(nameof(typeof(dev)))" begin
+        # A 2x nearest upsample, as the VAE declares it: torch's `x[:, :, ih[:, None], iw]`,
+        # so Julia dim 1 by `iw` and dim 2 by `ih`, which is shaped (1, 8).
+        x = rand(Float32, 5, 4, 3, 2)
+        iw = collect(0:9) .÷ 2
+        ih = reshape(collect(0:7) .÷ 2, 1, 8)
+        got, gathers = devicegather(dev, x, Dict("iw" => iw, "ih" => ih),
+                                    Any[nothing, nothing, "\$ih", "\$iw"], (10, 8, 3, 2))
+        @test got == x[iw .+ 1, vec(ih) .+ 1, :, :]
+        @test length(gathers) == 1
+        # The source offset is formed in `Int32` when `x` fits, and the output
+        # coordinates come from `FastDiv32`, not a 64-bit division.
+        @test only(gathers).args[5] isa NTuple{4,Int32}
+        @test only(gathers).args[2] isa NTuple{4,Mantle.FastDiv32}
+
+        # One index, on a middle axis, repeating and out of order.
+        x = rand(Float32, 6, 5, 4, 2)
+        i = [3, 0, 2, 2]
+        got, gathers = devicegather(dev, x, Dict("i" => i), Any[nothing, "\$i", nothing, nothing],
+                                    (6, 5, 4, 2))
+        @test got == x[:, :, i .+ 1, :]
+        @test length(gathers) == 1
+    end
+end
+
+let bes = Mantle.eachbackend()
+    isempty(bes) && @info "no usable backend; skipping the separable gather on the device"
+    foreach(devicegathers, bes)
 end

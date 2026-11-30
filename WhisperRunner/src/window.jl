@@ -62,8 +62,7 @@ function melwindow(w::Whisper, audio::AbstractVector{<:Real}, offset::Int)
     lo <= hi && copyto!(chunk, 1, Float32.(@view audio[lo:hi]), 1, hi - lo + 1)
     a = KA.allocate(w.backend, Float32, WINDOWSAMPLES)
     copyto!(a, chunk)
-    ctx = Ctx(w.backend)
-    mel = logmelspectrogram(ctx, a, w.melfilters)     # (nmels, frames)
+    mel = logmelspectrogram(w.backend, a, w.melfilters)   # (nmels, frames)
     host = Array(mel)
     m = KA.allocate(w.backend, Float32, NFRAMES, NMELS, 1)
     # (nmels, frames) -> the encoder's (frames, nmels, 1)
@@ -138,18 +137,19 @@ function decodewindow(w::Whisper, tk::Tokenizer, opts::DecodeOptions,
 end
 
 """
-    segments(tk, tokens, offset) -> (Vector{Segment}, advance_seconds)
+    segments(tk, tokens, offset) -> (Vector{Segment}, advance_seconds, open)
 
 Split a window's tokens on timestamp pairs.
 
 `advance_seconds` is where the next window starts: the end of the last *closed*
-segment. A window whose final segment never closed contributes its text but not
-its boundary — that text will be produced again by the next window, which is the
-behaviour that keeps a sentence intact across the seam.
+segment. A final segment that never closed is returned as `open`, its start
+(seconds into the window) and tokens, or `nothing`; see [`windowresult`](@ref)
+for what becomes of it.
 """
 function segments(tk::Tokenizer, tokens::AbstractVector{<:Integer}, offset::Float64)
     out = Segment[]
     advance = 0.0
+    open = nothing
     i = 1
     n = length(tokens)
     while i <= n
@@ -160,6 +160,7 @@ function segments(tk::Tokenizer, tokens::AbstractVector{<:Integer}, offset::Floa
             j += 1
         end
         if j > n                       # segment left open at the window edge
+            open = (tstart, collect(tokens[(i + 1):n]))
             break
         end
         tstop = timestampseconds(tk, tokens[j])
@@ -169,7 +170,57 @@ function segments(tk::Tokenizer, tokens::AbstractVector{<:Integer}, offset::Floa
         advance = max(advance, tstop)
         i = j                          # a closing stamp opens the next segment
     end
-    return out, advance
+    return out, advance, open
+end
+
+"""
+    windowresult(tk, tokens, offset, span, timestamps) -> (Vector{Segment}, step)
+
+What one decoded window contributes and how far the next one starts, in samples.
+`span` is the audio this window covered: 30 s, or less at the end of the file.
+
+Three cases, each one of whisper.cpp's (`whisper_full_with_state`):
+
+  * **no timestamps** (`params.no_timestamps`): the window's text is one segment
+    over the whole span, and the next window starts after it. [`segments`](@ref)
+    splits on timestamp pairs, of which there are none, so this used to return
+    no segments at all and the transcript was empty.
+  * **a single timestamp at the end** (`single_timestamp_ending`): the last
+    segment closed and nothing followed it, so there is no speech after it and
+    the rest of the span is skipped. openai/whisper's `transcribe.py` has the
+    same rule. Advancing to that timestamp instead decoded the gap behind the
+    last word as a window of its own: 0.21 s of silence after a Kokoro sentence
+    came back as "Yeah.", "考慮" or "eliaanship.", depending on the temperature
+    fallback.
+  * otherwise, the next window starts at the end of the last closed segment, and
+    an open one is decoded again there, which keeps a sentence intact across
+    the seam.
+  * **nothing closed**: the window's speech is one segment running past its
+    edge. Its text counts up to the edge and the next window starts there, as
+    whisper.cpp keeps it. Stepping past the window without it dropped everything
+    said in it: 30 s of a narration take, decoded confidently, came back as
+    nothing.
+"""
+function windowresult(tk::Tokenizer, tokens::AbstractVector{<:Integer}, offset::Integer,
+                      span::Integer, timestamps::Bool)
+    toffset = offset / SAMPLERATE
+    if !timestamps
+        text = strip(decode(tk, tokens))
+        segs = isempty(text) ? Segment[] :
+               [Segment(toffset, toffset + span / SAMPLERATE, text, collect(tokens))]
+        return segs, span
+    end
+    segs, advance, open = segments(tk, tokens, toffset)
+    if advance == 0 && open !== nothing
+        start, body = open
+        text = strip(decode(tk, body))
+        isempty(text) || push!(segs, Segment(toffset + start, toffset + span / SAMPLERATE, text, body))
+        return segs, span
+    end
+    single = length(tokens) > 1 && !istimestamp(tk, tokens[end - 1]) && istimestamp(tk, tokens[end])
+    step = single ? span :
+           advance > 0 ? max(1, round(Int, advance * SAMPLERATE)) : WINDOWSAMPLES
+    return segs, step
 end
 
 """
@@ -223,7 +274,8 @@ The loop, per window:
  3. If `<|nospeech|>` beats 0.6 *and* the log-probability is still poor, the
     window is silence: emit nothing and skip a full 30 s. Both conditions,
     because a confident transcript over a low-energy passage is speech.
- 4. Split on timestamp pairs, advance to the last closed segment.
+ 4. Split on timestamp pairs and advance to the last closed segment, or past the
+    whole window when nothing follows it; see [`windowresult`](@ref).
  5. Carry this window's tokens into the next window's prompt.
 
 `language = nothing` detects it from the first window, once, and then holds it
@@ -279,13 +331,14 @@ function transcribe(w::Whisper, audio::AbstractVector{<:Real};
             continue
         end
 
-        segs, advance = segments(tk, toks, toffset)
+        segs, step = windowresult(tk, toks, offset, min(WINDOWSAMPLES, length(audio) - offset),
+                                  options.timestamps)
         append!(allsegs, segs)
         # Context is the *text* of this window, without timestamps: the prompt is
         # meant to carry wording, and feeding timestamps back makes the model
         # believe the new window starts where the old one did.
         context = isempty(segs) ? Int[] : reduce(vcat, s.tokens for s in segs)
-        offset += advance > 0 ? max(1, round(Int, advance * SAMPLERATE)) : WINDOWSAMPLES
+        offset += step
     end
     text = join((s.text for s in allsegs), " ")
     return text, allsegs

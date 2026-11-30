@@ -18,6 +18,372 @@ Every figure below is from a *fresh* session — see "How to measure this", whic
 is not boilerplate: three separate confident numbers in this document's history
 were artefacts of how they were taken.
 
+## 2026-09-22: the GEMM had no 128-row block — square-4096 1.55x -> 1.16x off torch
+
+Taken from the reference rather than invented. `ggml-vulkan.cpp` carries a
+chip-specific block, and for AMD with cooperative matrices it says
+
+    l_warptile = { 256, 128, 128, 16, ... }   // 256 threads, BM = BN = 128, BK = 16
+
+under the comment "This is intentionally using tx_m values, slight performance
+increase". `GEMM_TILINGS` had **no 128-row entry at all** — 96x128, 64x128,
+64x64, 32x128, 32x64 — and `gemm_aliasing` refuses the 96-row block whenever
+`K % 256 == 0`, which is every GEMM in this tree that matters. So Qwen-Image's
+projections and SAM 2's `addmm`s were all running the 64-row block.
+
+Forced per shape, interleaved, TFLOP/s:
+
+    shape              128x128x16   128x128x32   64x128x32 (was)
+    4096^3                18.26        23.85        20.53
+    12288x4224x4096       18.92        19.22        17.35
+    24576x4224x4096       18.70        20.02        17.49
+
+**The block transfers and their `BK` does not.** 128 rows is worth 1.11x-1.16x;
+llama.cpp's `BK = 16` loses to our 32 on every one of the three, by up to 1.31x
+on the square shape. The 16-entry is kept anyway because it is the only tiling
+a `K` that is a multiple of 16 and not of 32 can land on, and a convolution's
+`K` is `Cin*KH*KW` — `Cin = 48` gives 432.
+
+    gemm-fp16          ours          torch     gap
+    square-4096     6.14 ms 22.37    5.28       1.16x  (was 1.55x)
+    denoiser-qkv   22.36    19.02   17.16       1.30x  (was 1.54x)
+    denoiser-gateup 42.87   19.84   33.28       1.29x  (was 1.49x)
+
+SAM 2 does not move — encode 156.0, decode 2.29, parity identical — so the
+encoder's remaining time is not in the shapes this reaches. The VAE convolutions
+do not move either: their `M` is `NPQ` and rarely divides 128, so they keep the
+96-row block.
+
+`test_gemm_staged.jl` asserted the table's ORDER ("the 96-row block is what
+gets picked, since it now leads the table") and so failed on ten selections.
+It asserts the rule now — 128 where `M` divides it, 96 otherwise, and never a
+non-power-of-two block at `K % 256 == 0` — which is what the aliasing work was
+actually protecting.
+
+## 2026-09-22: the padding budget sent SAM 2's decoder to the fallback — 9.23 -> 2.41 ms
+
+With the decoder in fp16 its attentions still ran `threepass!`. The profile said
+so plainly once the pass names were read rather than skimmed: `.ap`, `.sc`, `.so`
+truncated from `.apply`, `.scores`, `.softmax`, and the three `Lq = 23, Lk = 4096`
+attentions were 58% of the decode.
+
+`emitsdpa!` asks `flashcm_plan` unclamped (declines, `Lq = 23` divides no tile),
+then `flashcm_padded_plan` — and that refused it on the padding budget:
+
+    padded = cld(23,16)*16 * cld(4096,32)*32 = 32 * 4096 = 131072
+    budget = 1.25 * 23 * 4096                            = 117760
+
+1.391 against a limit of 1.25. The pad is on the QUERY axis alone; `Lk = 4096`
+divides `BC` exactly.
+
+**The predicate compares padded flash against unpadded flash, and that is not
+the choice being made.** Refusing does not buy an unpadded flash, it buys the
+three-pass fallback and an `Lq x Lk` score matrix:
+
+    E = 16, H = 8    threepass   padded flash
+    Lq 23, Lk 4096    1.746 ms     0.114 ms    15.3x
+    Lq 4096, Lk 23    0.173        0.123        1.4x
+
+`limit` is 1.5 now. That is a choice and not a fitted constant, because the
+shapes are far apart — every attention in either SAM 2 graph sits at 1.000,
+1.391, 1.936 or 4.000, and nothing is between 1.5 and 4. The 4.000 is what the
+budget was written to exclude (the encoder's `Lq = 16` windowed calls, 2.12 ms
+of encode for nothing) and it still is; 1.25 was never measured against the
+fallback, only against that case.
+
+    decode  9.23 -> 2.41 ms p50   (min 8.89 -> 2.34)   3.8x
+            130.7% of eager PyTorch, 84% of torch.compile's 2.03
+    encode  unchanged at 155.4
+    masks   0.98750 / 0.99961 / 0.97674 — mask 3 back up from 0.95455
+
+Together with the fp16 decoder above, decode went **13.65 -> 2.41 ms today, 5.7x**,
+and SAM 2 is now past eager PyTorch on both halves.
+
+`test_flash.jl` pins the boundary from both sides, including the documented
+`Lq < tile` exception, which is admitted at 4x padding on purpose — I asserted
+it was refused, and the code was right.
+
+## 2026-09-22: the decoder was shipping fp32 again — decode 13.65 -> 9.23 ms
+
+The 2026-08-02 entry below made the autocast decoder the default and measured
+11.30 -> 3.93 ms. **The shipped artifact was the fp32 export.** Its decoder had
+174 ops and 1288 float32 buffers, not one float16; that entry states the fp32
+decoder is 174 ops and the autocast one 308. So it reverted at some point, and
+`--decoder-precision` in `export_sam2.py` still defaulted to `fp32` with a
+justification the same document disproves.
+
+**Nothing rebuilt it from the exporter, which is why nothing carried the flag.**
+`make_artifacts.jl` had no sam2 recipe at all — the assets were bound by hand —
+so `sam2-large` is now a `TREES` entry and `sam2-large-refs` a `FIXTURES` one,
+and the documented command reproduces both.
+
+Re-measured here, fp32 decoder against fp16, same frame, same harness:
+
+    decode   13.65 -> 9.23 ms p50   (min 12.99 -> 8.89)    1.48x
+             16% -> 34.1% of eager PyTorch
+    encode   unchanged at 156.7 — the encoder graph is byte-identical,
+             same 1353 op ids, so the references still apply to it
+    masks    0.99375 / 0.99969 / 0.95455
+    iou      got [0.0338, 0.0402, 0.0282] against [0.0338, 0.0402, 0.0281]
+
+The mechanism is the one that entry already named and that a profile
+rediscovered from scratch: six of the decoder's seven attentions are 23x4096 or
+4096x23 at head dim 16, `flashcm_plan` refuses fp32 on `:eltype`, and they ran a
+scalar fallback. In fp16 they take the cooperative-matrix path — those six were
+44% of the decode.
+
+**`is it PyTorch's choice?` No.** `sam2_pytorch_baseline.py` times `dec(...)`
+INSIDE `EG.precision_ctx(a.precision)` and both recorded baselines carry
+`'precision': 'autocast'`, so the 2.03 ms we compare against is an fp16 decoder.
+SAM 2's own demo server wraps its click path in
+`torch.autocast("cuda", dtype=torch.bfloat16)`. We were the only ones running it
+in fp32.
+
+### The references had to be re-dumped, and the frame had to be recovered
+
+`dump_sam2_refs.py` records each graph under the policy it was exported with —
+its own comment says why — so its `--decoder-precision` default moves with the
+exporter's. Re-dumping restores the node-by-node decoder pass, which had been
+comparing a 311-op graph against a 174-op dump: `verifygraph` now returns
+`ok = true` with zero diffs.
+
+**The first re-dump was wrong and the output looked fine**, which is the part
+worth remembering. `media/spatz.png` does not exist in this checkout, so the
+dumper silently fell back to its synthetic gradient and produced a reference
+whose second mask covers 99.1% of the frame — a mask that selects nearly
+everything tests nearly nothing, and the IoUs against it were 1.00000 /
+0.99986 / 0.98844. The give-away was `iou want` moving from
+`[0.0338, 0.0403, 0.0282]` to `[0.002, 0.928, 0.7056]`: the REFERENCE changed,
+not the model.
+
+The original frame was recoverable from the old refs artifact —
+`sam2_encoder/in0` IS the frame, and its values are exact multiples of 1/255
+because it came from a uint8 PNG, so writing it back out round-trips to the
+identical tensor (verified: max abs difference 0.0). It is committed as
+`media/spatz.png` so the reference is regenerable, which is what its own
+docstring asks for: "a reference you cannot regenerate identically is not a
+reference."
+
+## 2026-09-22 (later still): the gathered-A convolution, built and REJECTED
+
+The obvious next move after the im2col pairing was to delete the im2col matrix
+altogether: stage the `A` tile into shared memory by gathering it from `x`, one
+`(BM x BK)` block at a time, exactly as `Mantle`'s staged GEMM stages its own.
+The header of `conv_coopmat.jl` said that was impossible — no cooperative-matrix
+load from workgroup storage — and **that was stale**: `flash.jl` has been doing
+it for months. So the reason the tree materialises a 9x-amplified matrix was a
+premise that had expired, which is a good reason to go and check.
+
+It was built, it is correct, and it loses. Staged GEMM tiling `64 x 128 x 32` on
+256 threads, output within 1e-4 of the definition on every shape:
+
+    Cin -> Cout   spatial     im2col     gathered   column blocks
+     144 -> 144   1024x1024    84.0 ms    75.7 ms   1.11x    2
+     288 -> 144   1024x1024   145.2      169.7      0.86x    2
+     288 -> 288   1024x1024   181.7      285.3      0.64x    3
+     576 -> 576     512x512   131.1      271.9      0.48x    5
+    1152 -> 1152    256x256    90.0      279.0      0.32x    9
+    1152 -> 1152    128x128    32.2       63.8      0.50x    9
+                                         TOTAL      0.58x
+
+**It looked like the column-block count, and that was wrong.** A gathered `A`
+is recomputed once per `BN`-wide block of output channels, the column above is
+that count, and it correlates beautifully — so the first conclusion here was
+"the schedule, not the tuning", and it was published as such. It does not
+survive the controlled version. Doubling `BN` halves the block count and
+changes the time by -0.7% to +21%:
+
+    shape            BN=128           BN=256
+    1152 -> 1152   276.0 ms  9 blk   274.1 ms  5 blk
+     576 ->  576   285.2     5       299.0     3
+     288 ->  288   274.8     3       333.1     2
+     144 ->  144    75.1     2        68.6     1
+
+The correlation was a confound: shapes with more column blocks also have deeper
+reductions. **Vary the thing itself and it does almost nothing.**
+
+What it actually is, from the same kernel with the gather deliberately broken
+one step at a time — the `LDOFF` trick from `flash.jl`, wrong on purpose:
+
+    shape          real    no bounds test   no channel stride
+    144 -> 144     5.5      6.6              7.4   TFLOP/s
+    1152 -> 1152   5.3      6.1              7.5
+    288 -> 288     5.6      9.5             10.0
+
+The bounds predicate is worth 1.2-1.7x and the address arithmetic another
+1.05-1.24x. But with **both** gone it still only reaches 7.4-10.0 against
+`Mantle`'s staged GEMM at 18-19 on the identical tiling — so most of the gap is
+not the gather at all. The experiment was the PLAIN staged kernel; Mantle ships
+`vec2`, `vec4`, double-buffered and prefetching variants of it, and that is
+where its rate comes from.
+
+**So the honest verdict is narrower than "rejected".** A gathered-A convolution
+needs the gather ported into those tuned variants, not a fresh basic kernel.
+Even then the table above suggests it wins only where `Cout` is small — at
+`Cout = 144` the im2col path is paying a 1.78x column pad and two full re-reads
+of a 250 MB matrix, and that is the shape the experiment already beat.
+
+Four hypotheses were tested on the way and **none of them explained the gap**:
+
+  * *Block too narrow.* The first cut was `64 x 64` on 128 threads — half the
+    arithmetic per staged element. Widening to the reference's `64 x 128` on 256
+    moved a flat 3.5 TFLOP/s to a flat 4.7. Not it.
+  * *The gather recomputes the pixel decomposition.* `WG % BM == 0` makes `i`
+    equal `tid % BM` for every iteration, so `ow`, `oh` and `n` are loop
+    invariant. Hoisting them moved 3.14 -> 3.14 TFLOP/s on the shape it should
+    have helped most. The compiler had already done it.
+  * *The tap loop unrolls nine times.* `KW*KH` is a `Val`, and RADV reported 184
+    live scalar registers against the staged GEMM's 13, with 74 spilled. Passing
+    the trip count as a runtime argument so it cannot unroll changed the
+    register pressure by one and the time by nothing.
+
+  * *The gather is repeated per column block.* The one above. `BN` 128 -> 256
+    halves the repetition and moves nothing.
+
+What DID help was blocking the reduction by TAP rather than walking `CRS` flat,
+which takes the two divisions that recover `(kw, kh, cin)` out of the innermost
+loop: 3.14 -> 5.23 TFLOP/s on `144 -> 144`, and it is what makes that one shape
+win at all. Worth knowing if anyone writes this kernel for a device where the
+arithmetic is cheaper relative to the memory.
+
+**Also worth knowing: RADV's `Latency` stat did not track this kernel.** It went
+31302 -> 59444 across the change that made the kernel 15% FASTER, and back to
+30838 across one that did nothing. `SALU` and `Pre-Sched SGPRs` were informative;
+that field was not.
+
+## 2026-09-22 (later): the im2col writes a PAIR — the six VAE convolutions 682.7 -> 613.3 ms
+
+Also on the 8060S. With attention off the top of the list, the widest gaps in
+`tools/gap_vs_rocm.jl` are the Qwen-Image 2.1 VAE's 3x3 convolutions, and they
+decompose per chunk (im2col / GEMM / epilogue, summing to the total within 1%):
+
+    Cin -> Cout   chunks   im2col   gemm    epi
+     144 -> 144       11     3.12   3.44   0.45
+     288 -> 144       21     3.67   3.46   0.32
+     288 -> 288       21     3.37   5.42   0.51
+    1152 -> 1152       6     3.24  13.06   0.50
+
+**The GEMM is not the problem — it runs at 18-20 TFLOP/s.** im2col is half the
+cost of the two worst shapes, and it wrote one `Float16` a thread: a 2-byte
+store where a lane can retire four or more, with the column decomposition (four
+divisions and two remainders) paid per element. A pair fixes both; see
+`IM2COL_VEC`. 1.11x on the family, bit-identical output.
+
+Two things this measurement got wrong first, both recorded at `IM2COL_VEC`
+because they will recur:
+
+  * **The isolated kernel benchmark is warm.** It re-runs the same chunk, so it
+    reported 1.14-1.37x where the cold streaming loop gives ~1.05-1.15x.
+  * **Revise silently did not apply `conv_coopmat.jl`.** `Revise.revise()`
+    returned with no errors and `isdefined(DNNKernels, :IM2COL_VEC)` was still
+    false, so an A/B that swapped the file on disk compared the old kernel
+    against itself and reported 0.99x. Check the CONSTANT, not the file.
+
+What this does NOT fix, and is the next thing here: `Cout = 144` runs the GEMM
+at `CoutP = 256`, so 44% of the multiply is zero columns. That is not a bad
+choice — `convcoutpad` picks it because the staged GEMM has only `bn` 64 and
+128, 128 is worth ~1.8x per column, and 256 at 16.15 TFLOP/s beats 192 at 9.32
+— it is a missing tiling. A `bn = 64` tiling that ran like the `bn = 128` ones
+would make `Cout = 144` take 192 and be worth another ~1.2x on the two 144
+shapes.
+
+## 2026-09-22: `E = 72` stopped staging K and V — encode 178.1 -> 156.0 ms, past eager PyTorch
+
+Measured on the 8060S (RADV STRIX_HALO), not the Ada the entries below use.
+
+`flashglobalkv` refused the tiled path whenever `EP != E`, and the reason was
+real: a cooperative-matrix load has no per-ROW bound either, so the `e` tile at
+`EP - GEMM_TILE` reaches past the head, and for the last head and batch past the
+tensor — at `E = 72` a 16-byte overrun of both K and V. SAM 2's encoder is
+`E = 72` in all 48 of its attentions, so every one of them staged.
+
+The answer is the one `kwin` already gives on the KEY axis: slide the last tile
+back onto the tensor. The overlap it creates cannot be masked — the `e` axis is
+summed inside the tensor core, where nothing downstream can reach it — so it is
+cancelled in **Q** instead, which is ours: the rows the slide re-covers are
+staged as zero. `flasheslide`, and the staging loop in the kernel.
+
+    shape (E=72)          staged    slid tiled
+    windowed 256x256      0.845      0.505 ms    1.67x
+    global 4096x4096      7.551      4.094 ms    1.84x
+
+interleaved over three rounds, minimum of twenty timed runs each. Head widths
+that already filled their tiles are untouched to within noise (`E = 64` 1.01x,
+`E = 80` 0.98x), which is what a compile-time-false `Val` should do.
+
+End to end, both orderings in fresh processes, because the second run of
+anything in a worn session is ~5% slow:
+
+                        before    after
+    encode p50       178.05 ms  156.00 ms     (after second)
+    encode p50       179.40 ms  152.95 ms     (after first)
+    vs eager PyTorch     94.5%     107.9%
+
+Memory is unchanged at 1219 MiB live. The 2055 MiB an earlier read showed was a
+second model built in the same session, not a difference between the two.
+
+**The parity gate moved and was re-banded, not silenced.** `add_129` went 0.4752
+-> 1.014 and `SAM2Runner/test/runtests.jl` carries the whole argument: the slide
+is bit-identical to staging on the same plan (`0.000e+00`, three shapes), the
+fragment accumulator at the old tiling is 0.4211, so what moved it is the tiling
+the tiled table picks — and this node has ~500x gain on any change at all. The
+model's own outputs went the OTHER way: mask 3's IoU 0.95455 -> 0.97727.
+
+Two bugs fell out of the same afternoon and are fixed with tests:
+`Lava/test/spirv/test_packed_private_scalar.jl` (a `zext`/`trunc` built on a
+`half` — invalid LLVM the C builder accepts, which reached SPIR-V as a bare
+`OpUConvert %uint`), and `flashcmfits` exempting `pvs` for any HELD plan when
+only the FRAGMENT-held one is without it, which admitted `(64, 64)/16` at 47112
+bytes against a kernel that then declared 67912.
+
+## 2026-08-11: attention improved 33% and is STILL the largest gap
+
+**Do not read the section below as "attention is done".** After the coopmat2
+rewrite, a per-op comparison against PyTorch's own kernel times
+(`tools/sam2_kernel_table.jl` against `gen/graphs/sam2-large/pytorch_kernels.json`)
+decomposes the remaining 24 ms of the encode as:
+
+    op            ours~ms   torch   delta
+    attention        20.6    8.17   +12.4   <- still the biggest single item
+    addmm            41.3   29.69   +11.6
+    layer_norm        9.1    5.12    +4.0
+    add               7.8    4.67    +3.1
+    convolution       3.3    0.79    +2.5
+    max_pool          2.1    1.04    +1.0
+    clone             5.6   11.05    -5.4   <- we are FASTER
+    gelu              0.0    5.80    -5.8   <- folded into producers
+    SUM              90.6   66.33   +24.0   (measured gap +24.0)
+
+"ours" is the serialised per-op measurement scaled by 0.714 — the ratio of that
+run's total to the real encode — so the rows are indicative and the SUM
+reconciling exactly to the measured gap is the check that the decomposition is
+self-consistent. PyTorch's column is read from its own profile and needs no
+scaling.
+
+**PyTorch's flash attention runs at 24.9 TFLOP/s** (203.1 GFLOP in 8.17 ms).
+Our coopmat2 kernel does the 4096-long shape at **12.0**. So the -33% this
+rewrite bought closed about a third of that bucket's gap and left roughly 12 ms,
+which is half of everything remaining. The other half is `addmm`, where our
+staged GEMM is at 85% of cuBLAS and the coopmat2 route has been measured and
+declined (`Lava/src/array/gemm_cm2.jl`).
+
+## 2026-08-11: the attention rewrite happened, and it was the operands' layout
+
+**Improved by `attn_flash_cm2!`** (`kernels/extern/flash_cm2.jl`), not by any of
+the seven hypotheses below. Workgroup-scope cooperative matrices and
+tensor-addressed loads: attention **43.19 -> 28.85 ms** per encode measured per
+op, the encode **103.45 -> 90.61 ms (-12.4%)**, 72.9% of PyTorch from 64%. The
+section below stays because its *method* is right and its conclusions were: it
+correctly bounded the softmax's structure at ~2 ms, and the win came from
+somewhere it was not looking — not doing the staging at all.
+
+One warning it did not contain, and every future entry here needs it: **`encode`
+runs a baked plan.** Flipping a decision between two `encode` calls changes
+nothing (the dispatches are already recorded) and `optimes` records nothing (a
+replay never reaches `timeop!`). Two measurements of this change reported "worth
+nothing" before that was noticed. Drop `sam.plans[]` per arm, or measure through
+`DNNKernels.call`.
+
 ## 2026-08-02: sizing the attention rewrite before anyone starts it
 
 The remaining encode gap is attention — 34.27 ms against PyTorch's ~19.3 on the
@@ -4093,3 +4459,138 @@ cooperative-matrix GEMM, not just a graph pass.
 Worth roughly `51/98 x 3.37 = 1.75 ms` gross, less the residual tile read the GEMM
 then pays — call it **~1.2 ms**, i.e. a third of the gap, for a change that spans
 both repos. Size it against that before starting.
+
+## 2026-09-22 — The convolution padding constant was locking us out of the new block
+
+`GEMM_BLOCK` rounds a convolution's `M` up so the GEMM tiling chooser has a
+block that divides it. It was 192, the LCM of the blocks that existed when it
+was written (96/64/32). Landing llama.cpp's 128-row AMD `l_warptile` entry put a
+better block in the table that `192 % 128 == 64` made unreachable, so every
+convolution in this tree kept the old tiling. Forced per tiling on the VAE's
+four GEMM shapes (TFLOP/s, `M` rounded so both apply):
+
+    conv            M       N      K    128x128   96x128   64x128
+    144 -> 144   95232    256   1312     15.60    15.61    14.55
+    288 -> 288   50304    384   2592     18.92    17.81    14.65
+    576 -> 576   24192    640   5184     21.86    17.48    15.48
+    1152 ->      10752   1152  10368     20.08    18.93    16.52
+
+**The constant is 128, not the LCM.** I set 384 = LCM(128,96,64,32) first and it
+was wrong twice over. 128 suffices because 64 and 32 divide it, so every smaller
+block stays reachable as a fallback; only 96 does not, and 96 loses to 128 on all
+four shapes above. And the LCM makes the pad coarser than a small convolution can
+afford: a `16x16` output is `NPQ = 256`, which cannot round to 384 inside the
+im2col budget, so those shapes fell off this path to the scalar kernel entirely.
+
+That regression shipped green. `test_conv_coopmat_chunk.jl` passed at 384 while
+quietly dropping from 72 assertions to 52, because its loops `continue` on
+`Decline` instead of asserting the plan exists. **The assertion count is the
+signal there** — at 128 it is 81, higher than the 72 that 192 gave, since the
+finer pad also admits shapes the old constant rejected.
+
+Six VAE convolutions, `gap_vs_rocm`: 631.7 ms at 192, 581.6 at 384, 584.2 at
+128 — 384 and 128 are the same tiling and the same time, and only 128 keeps the
+small shapes. vae-1152-256 is now 1.27x off torch, vae-576-512 1.66x.
+
+## 2026-09-22 — The convolution gathers its A operand instead of writing im2col
+
+`conv2d_mm.comp` in llama.cpp is an implicit-GEMM convolution: it gathers its
+image operand out of the input inside the k-loop rather than materialising the
+im2col matrix. This tree now does the same, through one hook.
+
+**Why, measured first.** The matrix a `3x3` convolution multiplies is nine times
+its own input, and building it costs a write plus a read of that. Against the
+staged GEMM's own rate on the identical shape:
+
+    conv                 GEMM alone   measured   im2col costs
+    144 -> 144  @1024²     25.1 ms     67.9 ms      +42.8
+    288 -> 288  @1024²     82.7       167.7         +85.0
+    288 -> 144  @1024²    ~46         136.6         +90
+    576 -> 576  @512²      71.6       105.9         +34.2
+    1152 -> 1152 @256²     78.0        81.3          +3.3
+
+`Mantle.apair` is the staged kernel's one A-operand read; `nothing` is a plain
+matrix and a `ConvGather` computes the element where the GEMM would have read
+it. The plain path's arguments are unchanged.
+
+**Three things had to be right, and two of them measured wrong first.**
+
+*Branchless.* Guarding the load — `if in bounds; v = x[...]; end` — measured
+**0.54x**, bit-identical and half the speed. llama.cpp does not guard either: it
+clamps the address, reads unconditionally, and selects zero afterwards.
+
+*The queue must be registers.* Mantle's prefetch kernel holds its tile in an
+`MVector`, which Lava scalar-replaces **only when the staging loop unrolls**.
+A gathering load in that loop stops the unroll, and the queue becomes a packed
+`[N x i64]` with dynamically indexed sub-element access. It is now `@nexprs`
+scalars: the same schedule with the unroll made explicit rather than hoped for,
+and the docstring already recorded that spelling as bit-exact and neutral.
+
+*Its own tiling.* `128x128x16`, not the materialised path's `128x128x32` — a
+`bk` of 16 halves the gathered elements in flight, and it is llama.cpp's
+`BS_CRS = 16`. At `128x128x32` the kernel spilled 16 VGPRs to 2048 bytes of
+scratch and its inverse throughput went 12176 -> 22510, which is the 1.85x
+slowdown to three digits. RADV shaderstats said this; reading the kernel would
+not have.
+
+
+**The first version of this entry had the rule at `CoutP <= 384` and was wrong,
+because the baseline it measured against was one this work had itself broken.**
+The `@nexprs` queue went into the SHARED prefetch kernel, which cost the plain
+path up to 1.38x; the materialising arm runs its GEMM on that kernel, so it was
+being timed at up to 1.24x its real cost. `288 -> 288` read 194.86 ms as the
+thing to beat when it is 157.28. Splitting the kernels fixed the baseline and
+three of the four admitted shapes stopped winning.
+
+The controls are what should have caught it sooner: the same plan in both arms
+must read 1.00x, and they did — the error was not in the A/B, it was that the
+quantity the A/B was comparing against had moved.
+
+End to end against the corrected baseline, interleaved in one process, min of
+seven, outputs compared and bit-identical:
+
+    conv                Cout   CoutP  blocks   gather
+    c256 -> 128 @256²    128     128       1    3.52x
+    1152 -> 128 @128²    128     128       1    3.33
+    c128 -> 128 @256²    128     128       1    1.66
+    c64  -> 128 @512²    128     128       1    1.61
+    c512 -> 128 @128²    128     128       1    1.37
+    vae-288-144-1024     144     256       2    0.95 to 1.00
+    vae-144-1024         144     256       2    0.95
+    vae-288-1024         288     384       3    0.82
+
+So the rule is ONE column block, `CoutP <= 128`. At one block the gather does
+exactly the addressing im2col would have done and skips the write and the read
+outright; at two it is already addressing twice to save one write. Five
+independent one-block shapes and all five win.
+
+**And at that rule nothing currently benchmarked here gathers.** SAM 2 builds
+two convolution plans, both `CoutP = 256`; the VAE's six are 144, 288, 288, 576,
+1152, 1152. So this lands as a correct, covered, measured path that fires on no
+model in the suite today — worth saying plainly rather than letting the 3.52x
+in the table above imply otherwise.
+
+**The obvious way to make it fire is already refuted.** At `CoutP = 256` two
+workgroups gather the identical A tile for the same rows, so one workgroup
+covering both column blocks would gather once. That means a `bn` of 256, which
+needs sixteen subgroups — and `GEMM_TILINGS`' own notes record `96 x 256, 16
+warps` as built, measured and losing everywhere by 8-13% against `96 x 128`,
+with every other 16-subgroup block losing 10-30%. A GEMM starting 8-13% down
+will not be repaid by removing an addressing cost worth about 5% here. I was
+about to add that tiling; the table in the file I was adding it to had already
+answered it.
+
+What is left is a schedule that keeps its staged A across column blocks at
+eight subgroups — a different kernel, not a tiling entry — and it is worth
+`vae-144-1024` (65 ms) and `vae-288-144-1024` (126 ms) if it works.
+
+**It also cost four Lava defects**, all in packing a VECTOR into a wider private
+slot and none reachable before, because nothing had put an `f16vec2` in a
+dynamically indexed `MVector`. See that repo's commit; `llvm_type_size` having
+no `VectorType` branch is the root of three of them.
+
+**What is left on these shapes is the GEMM, not the convolution.** `vae-144-1024`
+is 70.50 ms against a GEMM that would take 25.1 at its own measured rate, so the
+remaining gap is no longer traffic — it is that `Cout = 144` pads to 256 and
+half the arithmetic is multiplying by zero. That is the `CoutP` note in
+`convcoutpad`, and it is the next thing worth measuring here.

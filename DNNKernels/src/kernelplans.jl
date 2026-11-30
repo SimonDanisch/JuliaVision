@@ -14,7 +14,7 @@ each of which is included before at least one of the files that would otherwise
 own its plan. The *constructors* stay with their kernels, where the measurements
 that justify each field are.
 
-Each is built on a live `Lava.DeviceCaps` and holds nothing cached at module scope
+Each is built on a live `M.DeviceCaps` and holds nothing cached at module scope
 (`GUARDRAILS.md` §8), so a plan is per call and per device by construction.
 """
 
@@ -35,13 +35,73 @@ struct Decline
 end
 
 """
+    coopmatkernels(dev::M.DeviceCaps) -> Bool
+
+Whether a kernel in this tree may use Mantle's **cooperative-matrix intrinsics**
+on this device, and whether Mantle's own staged cooperative-matrix GEMM
+(`coopmat_gemm_shape`, `coopmat_gemm_dispatch!`, the `GEMM_TILINGS` table behind
+them) exists for it.
+
+One predicate for both, because they are one requirement. `coopmat_load` lowers
+to an `llvmcall` whose external symbol is `_lava_coopmat_load_f16_16x16_a`: the
+shape is in the NAME. Every kernel here that multiplies matrices — the staged
+GEMM, `conv_coopmat`, `flashcm`, `coopmat_sdpa` — is emitted against that one
+instruction.
+
+NOT `dev.coopmat`. That flag is a fact about the *hardware*, and `DeviceCaps`
+says so in its own words: it is "a floor, not a promise about every operation …
+a kernel that wants [something narrower] asks separately and carries the
+answer". This is that separate question. A device that multiplies 8x8 matrices
+has cooperative matrices and none of these kernels, and `Mantle.coopmat_load` is
+not merely unavailable there — it is not defined at all, because it is exported
+from the tree that implements it.
+
+The two were the same answer for as long as one backend existed, so the planners
+read `dev.coopmat` and then divided by `dev.tile`. On a device with 8-wide
+matrices that ADMITTED the plan and reached `Mantle.GEMM_TILINGS`, and a
+convolution died with an `UndefVarError` rather than taking the implicit-GEMM
+kernel beside it.
+
+Pinning the tile also closes a hazard Mantle documents from the other side. Its
+`caps` reads `tile` from the driver's shape table precisely because a constant 16
+was wrong: "on a card reporting anything but 16 the kernels strided by 16 and
+read another fragment's registers, and nothing would have crashed." The staged
+kernels are still emitted at one extent, whichever it is. So a device whose best
+square is not that one has no kernel here either, and this says so instead of
+striding.
+
+The second term is Mantle's, and that is the whole of the third question. The
+staged kernels are DEFINED in the tree that implements them, so on a build
+without that tree `Mantle.GEMM_TILINGS` and `Mantle.coopmat_load` are not an
+empty table and an unavailable intrinsic — they are not bindings at all. The
+device alone therefore cannot answer: a hand-built 16-wide `DeviceCaps` admits a
+plan that reaches an undefined name two frames later.
+
+`M.staged_gemm_tile()` is that answer: declared in Mantle's portable code and
+answered by whichever backend tree the build included, so it is askable
+everywhere and `nothing` where there are no kernels. **It replaced
+`isdefined(M, :GEMM_TILINGS)`, which was this package guessing at another
+package's contents by name.** That guess was true,
+and for the right reason, and it would have stayed true through a rename, a
+split of the table, or a second backend whose kernels are 8 wide — silently
+admitting plans in the last case. A capability is the provider's to state.
+
+Taking the TILE rather than a `Bool` also removes the copy of `16` this file had
+to keep in order to compare against `dev.tile` at all. Asked once per plan.
+"""
+function coopmatkernels(dev::M.DeviceCaps)
+    tile = M.staged_gemm_tile()
+    return dev.coopmat && tile !== nothing && dev.tile == tile
+end
+
+"""
     FlashCMPlan
 
 Everything the cooperative-matrix flash kernel needs to launch, decided once.
 
-`kernel-library-review.md` finding 2. What this replaces was two predicates that
-had to agree and could not be made to: `sdpa` asked `flashcm_applicable`, which
-ran [`flashcm_tiling`](@ref) and threw the answer away to return a `Bool`; `sdpa`
+One plan, and not two predicates that have to agree: a `Bool` that runs
+[`flashcm_tiling`](@ref) and throws the answer away can disagree with the tiling
+the launch then computes. `sdpa`
 then ran `flashcm_tiling` **again** for the tiling; and `sdpaflashcm!` re-checked
 six more conditions and returned `false` from six places to mean "declined" —
 *after* the caller had already allocated `out`. The symptom of the two drifting
@@ -57,9 +117,8 @@ struct FlashCMPlan
     NW::Int
     # NW * dev.coopmatsubgroup — the width a cooperative-matrix module actually
     # runs at, which Lava pins to 32, NOT `dev.subgroup` (the device default, 64
-    # on RDNA 3.5). Derived rather than the old hardcoded `NW * 32`; this comment
-    # previously said `dev.subgroup`, and two assertions in test_flash.jl were
-    # written from it and failed on wave64 hardware.
+    # on RDNA 3.5). Derived and never hardcoded to `NW * 32`: on wave64 hardware
+    # the two disagree.
     NT::Int
     E::Int
     EP::Int          # E rounded up to the cooperative-matrix tile
@@ -127,8 +186,8 @@ struct FlashCMPlan
     # form and 122 for the register form, stack size 0 in both** — the register form
     # uses *fewer* registers and neither spills.
     #
-    # ~~What it actually costs is the `splitidx` per element in the sweep.~~ **Tested
-    # on 2026-08-02, and that was wrong.** The row index is loop-*invariant* whenever
+    # The `splitidx` per element in the sweep is not the cost: the row index is
+    # loop-*invariant* whenever
     # `NT` is a multiple of `BR`, which every shipped tiling is — `idx = tid + (s-1)*NT`
     # gives `idx % BR == tid % BR` for every `s` — and `BR` is a power of two, so the
     # call was a mask, not a division, and the compiler was recomputing a constant.
@@ -147,10 +206,16 @@ struct FlashCMPlan
     #
     # So the reference is not wrong, it is answering a different constraint: in an LLM
     # decode `HSV` reaches 256 and shared memory is what binds, so `Of` has to live in
-    # registers and the round-trip is the price of fitting. Here shared is not binding
-    # — 48 900 of ~100 KB per SM — and the accumulator is better off where the
-    # cooperative-matrix store can reach it. Flipping the switch back would need the
-    # fold to become part of the store, not a cheaper sweep.
+    # registers and the round-trip is the price of fitting. At 20 floats a thread
+    # shared is not binding — 48 900 of ~100 KB per SM — and the accumulator is better
+    # off where the cooperative-matrix store can reach it.
+    #
+    # **The crossing above is the rule, and `flashcm_plan` computes it**: `rego` is on
+    # where `BR*EP/NT <= 10`. A device whose cooperative-matrix modules run narrower
+    # than its wave takes a wider `NW` (see `flashcm_tiling`), which halves the floats
+    # a thread at the same tile and puts `64x32` on the winning side of the same
+    # crossing — measured there at 10.10 ms against 8.41. Nothing above is contradicted;
+    # the tiling moved.
 
     rego::Bool
 
@@ -178,32 +243,21 @@ struct FlashCMPlan
     #     4096x4096    4.386 ms   4.950     123 -> 192
     #     256x256      0.423      0.506
     #
-    # **The cause is register pressure, and two earlier explanations of it were
-    # wrong.** Both are recorded here because they were confident and cost time:
+    # **The cause is register pressure**, from `Mantle.pipeline_exec_stats`: the
+    # rescale costs **+69 registers**, 123 to 192. At 256 threads that is 49 152
+    # of the SM's 65 536, so **one workgroup per SM instead of two**. Stack size
+    # is 0 and local memory 16 bytes in both, so nothing spills — the component
+    # access materialises a second copy of each held tile, and register
+    # allocation is static.
     #
-    #   * *"it is the flush, the reload and the two extra barriers on a block that
-    #     grows."* Reaching a component of a cooperative matrix used to be impossible,
-    #     so rescaling a held tile meant storing it to `pvs`, sweeping, and loading it
-    #     back. `Lava.coopmat_setcomp` (built for the GEMM's gelu epilogue) removes all
-    #     of that — the tile is scaled where it lives, no barrier. **The number did not
-    #     move**: 4.950 against the flush-and-reload form's 5.183, the same loss.
-    #   * *"`getcomp`/`setcomp` each spill the whole tile, so an eight-component
-    #     rescale spills eight times."* True of the emitted SPIR-V, and Lava now emits
-    #     one store for a chain of accesses instead of one per access. **The number did
-    #     not move either**: 4.955 before, 4.950 after.
-    #
-    # What it actually is, from `Lava.pipeline_exec_stats`: the rescale costs **+69
-    # registers**, 123 to 192. At 256 threads that is 49 152 of the SM's 65 536, so
-    # **one workgroup per SM instead of two**. Stack size is 0 and local memory 16
-    # bytes in both, so nothing spills — the component access simply materialises a
-    # second copy of each held tile, and register allocation is static, so a path taken
-    # on two thirds of blocks and a path taken on none cost the same occupancy.
-    #
-    # That also retires the `grew` frequency table this docstring used to lead with. It
-    # is still true that `grew` fires on 67.3% of blocks at `BR = 64` and 31.7% at
-    # `BR = 16`, and it is still irrelevant: a rarely-taken expensive path halves
-    # occupancy exactly as much as a always-taken one. A per-row-tile flag would not
-    # have helped, which settles the "obvious next move" this used to recommend.
+    # Neither the barriers nor the spills explain it. Scaling the tile where it
+    # lives with `Lava.coopmat_setcomp`, no flush and no barrier, measures 4.950
+    # against the flush-and-reload form's 5.183, and emitting one store for a
+    # chain of component accesses instead of one per access reads 4.950 against
+    # 4.955. How OFTEN the rescale fires does not explain it either (67.3% of
+    # blocks at `BR = 64`, 31.7% at `BR = 16`): allocation being static, a
+    # rarely-taken expensive path halves occupancy exactly as much as an
+    # always-taken one, and a per-row-tile flag would not help.
     #
     # Swept over every tiling `flashcmfits` admits, held only wins where the tiling is
     # itself slow — `32x16x8` at -2.8% and `32x32x4` at -11.9%, both against a shared-O
@@ -321,6 +375,41 @@ struct FlashCMPlan
     # Re-deriving from the chunk is what keeps the key range a multiple of `BC`,
     # so the last split is not a ragged remainder.
     nsplit::Int
+
+    # ── Two launches, because a partial last key block costs 40% of the kernel.
+    #
+    # Measured on an 8060S at `Lq = 4096`, `E = 128`, 32 heads, `BC = 16`: 50.8
+    # ms at `Lk = 4096`, 53.5 at 4128, and 67-74 at EVERY length in between.
+    # One masked column costs the same as fifteen, so it is not the masking
+    # work: rewriting the mask as selects, clamping the load address so staging
+    # is unconditional, and finally deleting every `KCLAMP` effect from the body
+    # so that both cases compile the same program all left the cliff exactly
+    # where it was. What it follows is `Val{KCLAMP}` itself.
+    #
+    # So the fix is to not ask for it on the bulk of the work: one launch over
+    # the `div(Lk, BC)` blocks that fill a tile with `KCLAMP` off, one over the
+    # ragged remainder with it on, and `attn_flash_cm_merge!` to combine them.
+    # The second launch is one key block of 258 and can be as slow as it likes.
+    #
+    # Rides on `nsplit = 2` so that every caller's scratch allocation and the
+    # merge dispatch already do the right thing; what differs is that the two
+    # launches carry their own key ranges rather than halving one.
+    tailsplit::Bool
+
+    # ── Read K and V as cooperative matrices, rather than staging them.
+    #
+    # `OpCooperativeMatrixLoadKHR` takes a pointer in any storage class, so the
+    # tile the tensor core wants can come straight from the tensor. What that
+    # removes is a store to shared, a barrier, and a load, for both operands, on
+    # every key block: **37.36 ms -> 25.56** at Qwen-Image 2.1's attention.
+    #
+    # It lives on the plan rather than being re-derived at launch because it also
+    # decides the TILING. The table `flashcm_tiling` orders was measured with
+    # staging, and staging is what made a wide workgroup pay: with the operands
+    # read as tiles the same shape ranks the other way round, 128 threads over
+    # 512 at every block width, and the two decisions cannot be allowed to
+    # disagree about which kernel is being chosen for.
+    globalkv::Bool
 end
 
 """
@@ -387,24 +476,97 @@ end
 """
     MMGemvPlan
 
-The batch-1 matrix-vector path: `Lava.gemv!` instead of a cooperative-matrix GEMM
+The batch-1 matrix-vector path: `Mantle.gemv!` instead of a cooperative-matrix GEMM
 with fifteen sixteenths of every tile empty.
 
 Carries nothing but the marker. Unlike `MMCoopMatPlan` there is no padded extent
 to record — a GEMV has no tile to land on — and the block/unroll choice is
-`Lava.gemv_ncontig_config`'s, made per device from the operands it is given.
+`Mantle.gemv_ncontig_config`'s, made per device from the operands it is given.
 """
 struct MMGemvPlan end
 
 """
+    MMInt8Plan
+
+The weight is a [`QInt8Matrix`](@ref). Carries nothing: `N == 1` goes to the
+int8 GEMV; short batches with a deep reduction reuse packed weights across
+columns. Wider products use packed cooperative GEMM or dequantise for fp16 GEMM.
+"""
+struct MMInt8Plan end
+
+"""
+    MMKQuantPlan
+
+The weight is a [`KQuantMatrix`](@ref), Q4_K or Q6_K. Narrow products quantize
+the activations to int8 and take the packed-dot GEMV, a pass over the weight per
+eight columns; wider ones the K-quant tensor-core GEMM, or, without one, the fp16
+GEMM on a dequantized copy. `Q4K_GEMV_COLUMNS` has the measurements.
+"""
+struct MMKQuantPlan end
+
+"""A ConvRot weight: rotate activations, then use the ordinary packed INT8 path."""
+struct MMConvRotInt8Plan end
+
+"""
     ConvCoopMatPlan
 
-The tensor-core convolution: whether it applies, and the padded reduction axis it
-runs at. `kernel-library-review.md` finding 2, the same shape as `FlashCMPlan`.
+The tensor-core convolution: whether it applies, and the shape it runs at.
+
+THREE extents are padded and each for its own reason. `CRSP` pads the reduction
+so the staged GEMM has a `bk` that divides it. `CoutP` pads the output channels
+onto a column tile, because the GEMM's rate falls off a cliff without one — see
+[`convcoutpad`](@ref). `rows` is not padding at all: it is how many pixels one
+im2col chunk covers, which is what lets a convolution whose whole im2col matrix
+would be gigabytes run on the tensor cores anyway.
+
+`gather` chooses between the two ways of producing the GEMM's A operand: write
+the im2col matrix to memory, or compute each element where the GEMM reads it.
+See [`ConvGather`](@ref) for what that is worth and when.
 """
 struct ConvCoopMatPlan
     CRS::Int         # the weight's own reduction extent
     CRSP::Int        # …padded onto the tile
-    Cout::Int
+    Cout::Int        # the weight's own output channels
+    CoutP::Int       # …padded onto a column tile the staged GEMM has
     NPQ::Int
+    rows::Int        # pixels per chunk; `NPQ` when it fits at once
+    # The gathering kernel's tiling when the GEMM reads the image itself instead
+    # of a materialised im2col, `nothing` when it does not.
+    gathertiling::Union{Nothing,NTuple{6,Int}}
 end
+
+"""
+    StridedOperand{T,N,P}
+
+A declared view as `(root, offset, strides)` rather than as storage of its own.
+
+A kernel that takes each operand as a base plus per-axis strides reads a permuted
+or sliced view IN PLACE. `attn_flash_cm!` is written that way — see the operand
+paragraph in [`flashcm_plan`](@ref), which records what materialising k and v
+instead cost — and so is `coopmat_gemm!` through `gemmstrides`.
+
+`Mantle.ResourceView` cannot express this: it is `(parent, dims, offset)`, so it
+names a contiguous window and nothing else. This is the strided form, and it is
+DNNKernels' rather than Mantle's because only the kernels here consume it; a
+resource still reaches every other dispatch dense.
+
+`stridedroot` answers `(root, offset)` and `Base.strides` the strides, which is
+exactly what `flashstrides` already asks of an array operand.
+"""
+struct StridedOperand{T,N,P}
+    parent::P
+    dims::NTuple{N,Int}
+    strides::NTuple{N,Int}
+    offset::Int                 # in ELEMENTS, from the root's first
+end
+
+StridedOperand(parent, dims::NTuple{N,Int}, strides::NTuple{N,Int},
+               offset::Integer) where {N} =
+    StridedOperand{eltype(parent),N,typeof(parent)}(parent, dims, strides, Int(offset))
+
+Base.size(s::StridedOperand) = s.dims
+Base.size(s::StridedOperand, d::Integer) = d <= length(s.dims) ? s.dims[d] : 1
+Base.eltype(::StridedOperand{T}) where {T} = T
+Base.ndims(::StridedOperand{T,N}) where {T,N} = N
+Base.length(s::StridedOperand) = prod(s.dims)
+Base.strides(s::StridedOperand) = s.strides

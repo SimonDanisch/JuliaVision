@@ -20,6 +20,32 @@ to each other as well as to PyTorch.
 Each entry is `name => (setup, call)`. `setup` returns whatever `call` needs and
 runs once, outside the timed region — model loading, weight upload and the first
 compile are not what this measures.
+
+## Measured 2026-09-17, `Radeon 8060S (RADV STRIX_HALO)`
+
+The first rows this file has ever produced on this machine. It could not load,
+for two reasons: a bare `LavaBackend()` has been an `UndefVarError` since the
+name moved to Mantle, and `measure.jl` underneath it read the clock through
+`nvidia-smi` on an AMD card, so `report()` threw ENOENT before the first
+sample. Both are fixed;
+see `measure.jl`'s telemetry section for the second.
+
+    sam2-encode      1035.26 ms  ± 2.6%   clock 99%   11/11   1024x1024
+    whisper-encode   1261.48 ms  ± 4.6%   clock 98%   11/11   30 s window
+    matanyone-step    273.80 ms  ± 4.6%   clock 93%   11/11   512x288
+    depthanything     179.44 ms  ± 6.8%   clock 96%   11/11   518x518
+    neurallut           6.21 ms  ±25.9%   clock 77%   11/11   256x256
+    rife              838.35 ms  ± 2.4%   clock 97%   11/11   1920x1152
+
+Every row gated: 11 of 11 samples kept, at 93-99% of the plateau. `neurallut` is
+the exception its own comment predicts: 6 ms of mostly host work, so the card
+idles inside the sample, the clock holds at 77% and the spread is 26%. Its number
+is worth less than the others and it is not a broken row.
+
+These are a BASELINE and not a comparison: there was nothing to compare against,
+because this file has not run here before. They were taken after `folddims!`
+gained a `post` map and `_to_copy` gained `castfn`, both of which every model
+reads, so a future run has a number to be measured against.
 """
 
 using Printf, Statistics
@@ -27,13 +53,17 @@ include(joinpath(@__DIR__, "measure.jl"))
 
 using Lava, DNNKernels, KernelAbstractions
 using DNNKernels: readsafetensors, toback
+# `LavaBackend` from MANTLE, which owns it: Lava does not re-export it, so a
+# bare `LavaBackend()` here is an `UndefVarError`. RayDemo has the same
+# break and 35 of the one-off tools beside this one still do.
+import Mantle
 # All at top level: `using` inside a function body is a syntax error, so the
 # per-model closures below cannot load their own package. Every runner is
 # precompiled, so this costs startup time and nothing else.
 using SAM2Runner, WhisperRunner, KokoroRunner, MatAnyoneRunner
 using DepthAnythingRunner, NeuralLUTRunner, RIFERunner
 const KA = KernelAbstractions
-const BACKEND = LavaBackend()
+const BACKEND = Mantle.Device()
 sync() = KA.synchronize(BACKEND)
 
 # `N0f8` via Colors, which re-exports it — FixedPointNumbers is not a direct
@@ -127,19 +157,29 @@ for name in want
         f = () -> (call(); sync())
         plat, _ = plateau(f; seconds = 4)              # warm, and report what it reached
         r = bench(f; sync = nothing, plat, samples = 11, label = name)
-        results[name] = (; ms = r.median * 1000, spread = r.spread, shape,
-                           kept = r.kept, clock = r.clock)
-        @printf("%9.2f ms  ±%4.1f%%  clock %3.0f%%  %d/%d  (%s)\n",
-                r.median * 1000, 100r.spread, 100r.clock, r.kept, r.kept + r.rejected, shape)
+        # A row where the clock gate rejects everything prints no `NaN`, which
+        # would read as a broken model. It is not: `neurallut` is host-bound, so
+        # the GPU idles inside its own sample and never holds the clock however
+        # long the sample is made. Print the UNGATED median with a `!` — the
+        # number is worth less than a gated one and is worth more than nothing,
+        # and the marker is what says which it is.
+        ms = r.kept > 0 ? r.median * 1000 :
+             median([s.seconds for s in r.samples]) * 1000
+        results[name] = (; ms, spread = r.spread, shape, kept = r.kept, clock = r.clock)
+        @printf("%9.2f ms%s ±%4.1f%%  clock %3.0f%%  %d/%d  (%s)\n",
+                ms, r.kept > 0 ? " " : "!", 100r.spread, 100r.clock,
+                r.kept, r.kept + r.rejected, shape)
     catch e
         println("FAILED: ", first(split(sprint(showerror, e), '\n'))[1:min(end, 90)])
     end
-    GC.gc(true); Lava.trim_gpu_pool!()
+    GC.gc(true); Mantle.trim_gpu_pool!()
 end
 
 println("\n── summary (median, warm) ──")
 for n in want
     haskey(results, n) || continue
     r = results[n]
-    @printf("%-18s %9.2f ms   %s\n", n, r.ms, r.shape)
+    # `!` carries through to the summary: a number the clock gate rejected is
+    # still a number, and hiding which rows those are is how a summary lies.
+    @printf("%-18s %9.2f ms%s  %s\n", n, r.ms, r.kept > 0 ? " " : "!", r.shape)
 end

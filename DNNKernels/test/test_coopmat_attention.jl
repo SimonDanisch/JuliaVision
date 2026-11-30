@@ -2,7 +2,7 @@
 Attention through two batched cooperative-matrix GEMMs.
 
 Both halves of attention are matrix products — `S = qT k` and `O = P vT`, one per
-(head, batch) — so `Lava.coopmat_gemm!`'s `nbatch` runs all of them in one
+(head, batch) — so `Mantle.coopmat_gemm!`'s `nbatch` runs all of them in one
 dispatch each. The three-pass scalar kernels run at 2.3 TFLOP/s on SAM 2's
 global attention against the 13 the same device's GEMM sustains.
 
@@ -19,8 +19,9 @@ in the padding copies.
 """
 
 using Test, Lava, DNNKernels, KernelAbstractions
+import Mantle
 using DNNKernels: sdpa, sdpa_coopmat!, coopmat_sdpa_plan, CoopMatSDPAPlan, Decline,
-                  Workspace, Ctx
+                  Ctx
 const KA = KernelAbstractions
 const LD = DNNKernels
 
@@ -41,24 +42,24 @@ end
 """
 Run the cooperative-matrix path **by name** and compare it to the reference.
 
-This used to call `sdpa` twice with `COOPMAT_MINL` flipped, which is how a test
-stops testing anything: `sdpa` tries the **fused** path first, and the fused path
+Calling `sdpa` twice with `COOPMAT_MINL` flipped is how a test like this stops
+testing anything: `sdpa` tries the **fused** path first, and the fused path
 takes all four shapes below, so both halves of the A/B ran the same kernel and
 the comparison was of a result with itself. Vacuous since flash landed, and it
-could not have failed. Calling `sdpa_coopmat!` with a plan asserts the routing as
-well as the arithmetic — the same lesson as the two toggles deleted in step 1.
+cannot fail. Calling `sdpa_coopmat!` with a plan asserts the routing as well as
+the arithmetic.
 """
 function coopmatpath(E, L, H, B)
-    back = LavaBackend()
-    ctx = Ctx(back; ws = Workspace(back))
+    back = Mantle.defaultbackend()
+    ctx = Ctx(back; ws = nothing)
     host(f, s) = Float16.(reshape(0.4 .* f.(range(0, s, E * L * H * B)), E, L, H, B))
     qh, kh, vh = host(sin, 9), host(cos, 7), host(sin, 5)
     mk(x) = (a = KA.allocate(back, Float16, E, L, H, B); copyto!(a, x); a)
     q, k, v = mk(qh), mk(kh), mk(vh)
     scale = 1 / sqrt(E)
 
-    # `minl = 1` is what `COOPMAT_MINL[] = 1` used to mean: these shapes are
-    # shorter than the gate, and the point here is the arithmetic, not the gate.
+    # `minl = 1` admits everything: these shapes are shorter than the gate, and
+    # the point here is the arithmetic, not the gate.
     plan = coopmat_sdpa_plan(ctx.dev, q, k, v, nothing; minl = 1)
     plan isa CoopMatSDPAPlan || return (nothing, plan)
     out = KA.allocate(back, Float32, E, L, H, B); fill!(out, 0f0)
@@ -76,8 +77,15 @@ end
 bothpaths(E, L, H, B) = coopmatpath(E, L, H, B)[1]
 
 @testset "cooperative-matrix attention" begin
-    if !Lava.coopmat_gemm_available()
-        @info "no cooperative-matrix support on this device; skipping"
+    # `coopmatkernels`, not `coopmat_gemm_available(vk_context())`: both of those
+    # are Vulkan-only names, so on a build that compiled in a different backend this
+    # branch was an UndefVarError rather than the skip it is written to be. And not
+    # `dev.coopmat` either -- that is a fact about the HARDWARE, while the staged
+    # kernels here are emitted against a literal `_lava_coopmat_load_f16_16x16_a`, so
+    # the question is whether the tile is 16 AND the tree defining them is present.
+    # See `DNNKernels.coopmatkernels` and `test_flash.jl`'s `CMKERNELS`.
+    if !DNNKernels.coopmatkernels(DNNKernels.Ctx(Mantle.defaultbackend()).dev)
+        @info "cooperative-matrix kernels are not reachable here; skipping"
     else
         @testset "agrees with the three-pass reference" begin
             # E = 72 is SAM 2's head dimension and is NOT a multiple of the
@@ -90,14 +98,14 @@ bothpaths(E, L, H, B) = coopmatpath(E, L, H, B)[1]
         end
 
         @testset "the gate refuses what it cannot compute, and says why" begin
-            back = LavaBackend()
+            back = Mantle.defaultbackend()
             dev = DNNKernels.caps(back)
             f16(dims...) = KA.allocate(back, Float16, dims...)
             f32(dims...) = KA.allocate(back, Float32, dims...)
             q = f16(72, 1024, 4, 1)
-            # The lengths come off the operands now instead of being passed
-            # alongside them, so a caller can no longer describe a shape the
-            # arrays do not have — which is the same class of drift the plan
+            # The lengths come off the operands rather than being passed
+            # alongside them, so a caller cannot describe a shape the arrays do
+            # not have — the same class of drift the plan
             # objects exist to remove.
             #
             # A bias has to be added inside the score pass, and a GEMM has no
@@ -127,7 +135,7 @@ bothpaths(E, L, H, B) = coopmatpath(E, L, H, B)[1]
             # fp32 operands have no cooperative-matrix load.
             @test coopmat_sdpa_plan(dev, f32(72, 1024, 4, 1), q, q, nothing).reason === :eltype
             # And a device without the feature refuses regardless of shape.
-            nocm = Lava.DeviceCaps(dev; coopmat = false)
+            nocm = DNNKernels.M.DeviceCaps(dev; coopmat = false)
             @test coopmat_sdpa_plan(nocm, q, q, q, nothing).reason === :nocoopmat
             q = nothing
             GC.gc()
