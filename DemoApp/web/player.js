@@ -644,6 +644,8 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         poster.alt = option.textContent + " preview";
         poster.hidden = false;
         canvas.hidden = true;
+        card.querySelector("p[data-detail]").textContent = option.dataset.detail;
+        card.querySelector("p[data-resources]").textContent = option.dataset.resources;
         source.href = option.dataset.source ?? "";
         source.hidden = !option.dataset.source;
         showStatus(card, "Ready");

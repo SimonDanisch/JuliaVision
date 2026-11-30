@@ -7,36 +7,43 @@ const D = Bonito.DOM
 
 const HIKARI_GLTF_SCENES = (
     (; id="hikari-lantern", model="Lantern", title="Street lantern",
+        detail="Path trace a textured lantern under studio lighting.",
         eye=(3.0f0, -9.4f0, 4.2f0), target=(0f0, 0f0, 1.8f0)),
     (; id="hikari-avocado", model="Avocado", title="Avocado",
+        detail="Path trace a textured avocado under studio lighting.",
         eye=(1.8f0, -8.0f0, 3.7f0), target=(0f0, 0f0, 1.75f0)),
 )
 
 const HIKARI_SCENES = (
     (; id="hikari-blackhole", title="Black hole · GRMHD plasma",
+        detail="A custom Julia medium bends light through simulated plasma using the Schwarzschild metric.",
         source="https://github.com/SimonDanisch/Makie4Science/tree/9b908f83963f8cf8882dc9ed88c270ad997443f7/Blackhole"),
     (merge(s, (; source="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/$(s.model)"))
      for s in HIKARI_GLTF_SCENES)...,
 )
 
 const DEMO_CATALOG = (
-    (; id="hikari", title="Hikari", detail="Progressive path tracing with OIDN", image_input=false),
-    (; id="neurallut", title="Neural LUT", detail="Image-adaptive color grading", image_input=true),
-    (; id="depth", title="Depth Anything V2", detail="Depth from a single image", image_input=true),
-    (; id="oidn", title="Open Image Denoise", detail="Denoise a four-sample path-traced render", image_input=false),
-    (; id="uvdoc", title="UVDoc", detail="Flatten a curved document", image_input=true),
-    (; id="sam2", title="SAM 2.1", detail="Click an object, then choose a mask", image_input=true),
+    (; id="hikari", title="Hikari", detail="Path trace procedural glass, metal, and neon with OIDN denoising.", image_input=false),
+    (; id="neurallut", title="Neural LUT", detail="Predict a color grade from the image.", image_input=true),
+    (; id="depth", title="Depth Anything V2", detail="Estimate relative depth from a single photo.", image_input=true),
+    (; id="oidn", title="Open Image Denoise", detail="Denoise a four-sample path-traced render.", image_input=false),
+    (; id="uvdoc", title="UVDoc", detail="Straighten a photo of a curved page.", image_input=true),
+    (; id="sam2", title="SAM 2.1", detail="Use points to refine a mask around an object.", image_input=true),
 )
+
+function scene_option(scene, title; source="")
+    return D.option(title; value=scene.manifest, Symbol("data-poster") => scene.poster,
+                    Symbol("data-source") => source, Symbol("data-detail") => scene.detail,
+                    Symbol("data-resources") => scene.resources)
+end
 
 function card(demo)
     upload = demo.image_input ? D.label("Your image", D.input(; type="file", accept="image/*"), class="upload") : nothing
     camera = demo.id == "hikari"
     reset = camera ? D.button("Reset camera"; type="button", disabled=true, Symbol("data-camera-reset") => "") : nothing
     scenes = isempty(demo.scenes) ? nothing : D.label("Scene ", D.select(
-        D.option("Studio logo"; value=demo.manifest, Symbol("data-poster") => demo.poster),
-        (D.option(s.title; value=s.manifest, Symbol("data-poster") => s.poster,
-                  Symbol("data-source") => s.source)
-         for s in demo.scenes)...;
+        scene_option(demo, "Studio logo"),
+        (scene_option(s, s.title; s.source) for s in demo.scenes)...;
         Symbol("data-hikari-scene") => ""); class="scene-picker")
     source = isempty(demo.scenes) ? nothing : D.a("Scene source"; hidden=true, Symbol("data-model-source") => "")
     segmentation = demo.id == "sam2"
@@ -52,10 +59,11 @@ function card(demo)
         D.button("Clear points"; type="button", Symbol("data-clear-points") => "");
         class="controls prompt-controls", hidden=true, Symbol("data-points") => "") : nothing
     return D.article(
-        D.header(D.h2(demo.title), D.p(demo.detail)),
+        D.header(D.h2(demo.title), D.p(demo.detail; Symbol("data-detail") => "")),
         D.div(D.img(; src=demo.poster, alt="$(demo.title) preview"),
               D.canvas(; hidden=true, Symbol("aria-label") => "$(demo.title) output");
               class=segmentation ? "image segmentation" : "image"),
+        D.p(demo.resources; class="resources", Symbol("data-resources") => ""),
         D.div(D.button("Start"; type="button", Symbol("data-toggle") => "",
                        Symbol("data-running") => "false"),
               reset, scenes, source, upload, compare, choices; class="controls"),
@@ -82,13 +90,51 @@ function page(demos, executor_file, features)
     end
 end
 
+function collect_assets!(assets, value::JSON3.Object)
+    if haskey(value, :file) && haskey(value, :encoding)
+        # The player fills prompt inputs locally rather than fetching their captured bytes.
+        haskey(value, :prompt) || (assets[String(value.file)] = value)
+    else
+        foreach(child -> collect_assets!(assets, child), values(value))
+    end
+    return
+end
+collect_assets!(assets, values::JSON3.Array) = foreach(child -> collect_assets!(assets, child), values)
+collect_assets!(assets, value) = nothing
+
+function resource_summary(root, manifest, steps)
+    assets = Dict{String,JSON3.Object}()
+    collect_assets!(assets, steps)
+    download = filesize(joinpath(root, manifest))
+    lines = 0
+    for (file, asset) in assets
+        path = joinpath(root, file)
+        download += filesize(path)
+        asset.encoding == "wgsl" || continue
+        lines += if get(asset, :gzip, false)
+            open(path) do io
+                countlines(Bonito.GzipDecompressorStream(io))
+            end
+        else
+            countlines(path)
+        end
+    end
+    heap = sum(length(step.args[1]) * Int(step.args[2]) for step in steps if step.name == "createHeaps"; init=0)
+    mib = 1 << 20
+    size = download < mib ? "$(ceil(Int, download / 1024)) KiB" : "$(round(Int, download / mib)) MiB"
+    shader_lines = lines < 1000 ? string(lines) : "$(round(Int, lines / 1000))k"
+    return "≈ $size first-run download · $shader_lines WGSL lines · $(round(Int, heap / mib)) MiB GPU heap"
+end
+
 function capture_files(root, id)
     poster, manifest = id * ".png", id * ".json"
     for file in (poster, manifest)
         isfile(joinpath(root, file)) || error("Missing WebGPU capture file: $file")
     end
     fingerprint = first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
-    return (; poster="$poster?v=$fingerprint", manifest)
+    capture = JSON3.read(read(joinpath(root, manifest)))
+    resources = resource_summary(root, manifest, capture.steps)
+    return (; poster="$poster?v=$fingerprint", manifest, resources, features=String.(capture.features))
 end
 
 function export_page(output; selected=map(d -> d.id, DEMO_CATALOG))
@@ -108,9 +154,8 @@ function export_page(output; selected=map(d -> d.id, DEMO_CATALOG))
         end
         return (; demo..., capture_files(root, demo.id)..., scenes)
     end
-    manifests = [asset.manifest for demo in demos for asset in (demo, demo.scenes...)]
-    features = sort!(unique!([String(feature) for file in manifests
-                             for feature in JSON3.read(read(joinpath(root, file))).features]))
+    features = sort!(unique!([feature for demo in demos for asset in (demo, demo.scenes...)
+                             for feature in asset.features]))
     Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features);
         asset_server=Bonito.AssetFolder(root, root))
     return root
