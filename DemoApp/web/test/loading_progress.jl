@@ -13,9 +13,27 @@ function smoke_loading_progress(url)
                 const toggle = card.querySelector('[data-toggle]');
                 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
                 const fetchOriginal = window.fetch;
-                window.fetch = async function (url, ...options) {
-                    if (String(url).includes('/store/') && String(url).includes('.bin')) await delay(120);
-                    return fetchOriginal.call(this, url, ...options);
+                let assetURL, assetRequests = 0, manifestRequests = 0;
+                let waitingToRetry = false;
+                window.fetch = async function (url, options) {
+                    const path = new URL(url).pathname;
+                    if (path.endsWith('/neurallut.json')) {
+                        manifestRequests++;
+                        if (waitingToRetry) return new Response(null, {
+                            status: 503, headers: { 'Retry-After': '30' },
+                        });
+                        if (manifestRequests === 1) return new Response(null, { status: 503 });
+                    }
+                    if (path.includes('/store/') && path.includes('.bin')) {
+                        assetURL ??= path;
+                        if (path === assetURL) {
+                            assetRequests++;
+                            if (assetRequests === 1) return new Response(null, { status: 503 });
+                            if (options.cache !== 'reload') throw new Error('Expected a fresh asset request');
+                        }
+                        await delay(120);
+                    }
+                    return fetchOriginal.call(this, url, options);
                 };
                 const compile = GPUDevice.prototype.createComputePipelineAsync;
                 GPUDevice.prototype.createComputePipelineAsync = async function (...args) {
@@ -31,13 +49,25 @@ function smoke_loading_progress(url)
                 }
                 if (status.textContent !== 'Complete' || !spinner.hidden)
                     throw new Error('Neural LUT did not finish: ' + status.textContent);
+                if (manifestRequests !== 2 || assetRequests !== 2)
+                    throw new Error('Expected one retry for the manifest and one for the asset');
                 for (const phase of ['Downloading shaders and data…', 'Compiling shaders…', 'Setting up model…']) {
                     if (!visibleStages.has(phase)) throw new Error('Missing phase: ' + phase);
                 }
+                waitingToRetry = true;
+                toggle.click();
+                const stopDeadline = Date.now() + 2000;
+                while (manifestRequests === 2 && Date.now() < stopDeadline) await delay(20);
+                if (manifestRequests !== 3) throw new Error('Expected a second-run manifest request');
+                await delay(50);
+                toggle.click();
+                while (toggle.dataset.running === 'true' && Date.now() < stopDeadline) await delay(20);
+                if (status.textContent !== 'Stopped' || toggle.dataset.running === 'true')
+                    throw new Error('Stop did not cancel the download retry');
                 return [...visibleStages];
             })()
         """
-        println("Model loading stages visible with the spinner: ", ElectronCall.@js win js)
+        println("Recovered from two 503s, then cancelled a retry. Visible stages: ", ElectronCall.@js win js)
     finally
         close(app)
     end

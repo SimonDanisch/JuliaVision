@@ -8,11 +8,41 @@ const methods = new Set([
 let executorPromise;
 let cachePromise;
 const pipelineMethods = new Set(["createPipeline", "createComputePipelines", "createRenderPipeline"]);
+const retryableStatuses = new Set([429, 500, 502, 503, 504]);
 
 function executor() {
     const { executor } = document.querySelector("[data-executor]").dataset;
     executorPromise ??= import(new URL(executor, root).href);
     return executorPromise;
+}
+
+async function fetchDemoFile(url, options) {
+    const { signal } = options;
+    let response = await fetch(url, options);
+    for (const backoff of [500, 1000, 2000]) {
+        if (!retryableStatuses.has(response.status)) break;
+        const retryAfter = response.headers.get("Retry-After");
+        const retryDelay = retryAfter === null ? 0 : /^\d+$/.test(retryAfter)
+            ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+        if (retryDelay > 30000) break;
+        await response.body?.cancel();
+        signal.throwIfAborted();
+        await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                signal.removeEventListener("abort", abort);
+                resolve();
+            }, Math.max(backoff, retryDelay || 0));
+            function abort() {
+                clearTimeout(timer);
+                reject(signal.reason);
+            }
+            signal.addEventListener("abort", abort, { once: true });
+        });
+        // Ignore a transient response that the browser may have cached.
+        const cache = options.cache === "no-store" ? "no-store" : "reload";
+        response = await fetch(url, { ...options, cache });
+    }
+    return response;
 }
 
 async function loadAsset({ file, range }, signal) {
@@ -26,7 +56,7 @@ async function loadAsset({ file, range }, signal) {
     if (range) {
         const { url: source, start, size } = range;
         const last = start + size - 1;
-        const response = await fetch(source, {
+        const response = await fetchDemoFile(source, {
             signal, cache: "no-store", headers: { Range: `bytes=${start}-${last}` },
         });
         if (response.status !== 206 || !response.headers.get("Content-Range")?.startsWith(`bytes ${start}-${last}/`)) {
@@ -41,7 +71,7 @@ async function loadAsset({ file, range }, signal) {
         if (cache) await cache.put(url, asset.clone()).catch(() => {});
         return asset;
     }
-    const response = await fetch(url, { signal, cache: "force-cache" });
+    const response = await fetchDemoFile(url, { signal, cache: "force-cache" });
     if (!response.ok) throw new Error(`${file} failed to load (HTTP ${response.status})`);
     if (cache) void cache.put(url, response.clone()).catch(() => {});
     return response;
@@ -531,7 +561,7 @@ async function runDemo(card, stopSignal, retry = false) {
     let queued = 0;
     try {
         showStatus(card, retry ? "WebGPU device lost. Restarting…" : "Downloading demo…", true);
-        const response = await fetch(new URL(card.dataset.manifest, root), { signal, cache: "no-cache" });
+        const response = await fetchDemoFile(new URL(card.dataset.manifest, root), { signal, cache: "no-cache" });
         if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
         const capture = await response.json();
         if (capture.version !== 1) throw new Error("Unsupported demo export version");
