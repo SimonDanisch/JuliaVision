@@ -2,10 +2,11 @@ module WebDemos
 
 using Bonito, ElectronCall, Mantle, PNGFiles
 include("page.jl")
-using .WebDemoPage: DEMO_CATALOG, export_page
+using .WebDemoPage: DEMO_CATALOG, HIKARI_GLTF_SCENES, export_page
 
 include("capture.jl")
 include("demos.jl")
+include("hikari_gltf.jl")
 include("sam2_demo.jl")
 
 function capture_demo(output, demo)
@@ -26,7 +27,7 @@ function capture_demo(output, demo)
     end
 end
 
-function build(output; selected=nothing, sam2_export=nothing)
+function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothing)
     root = abspath(output)
     specs = DEMOS
     if sam2_export !== nothing
@@ -37,27 +38,43 @@ function build(output; selected=nothing, sam2_export=nothing)
     all(id -> any(d -> d.id == id, specs), selected) ||
         throw(ArgumentError("Unknown demo name. Building SAM 2 requires --sam2-export."))
     isempty(selected) && error("Select at least one demo")
+    gltf_specs = if gltf_scenes !== nothing && "hikari" in selected
+        map(preset -> gltf_demo(preset, gltf_scenes), HIKARI_GLTF_SCENES)
+    else
+        ()
+    end
     extension = Base.get_extension(Mantle, :MantleWebGPUExt)
     extension === nothing && error("The Mantle checkout must provide the Bonito WebGPU extension")
     (isdir(root) && !isempty(readdir(root))) && throw(ArgumentError("Export directory must be empty: $root"))
     mkpath(joinpath(root, "store"))
     cp(joinpath(dirname(pathof(extension)), "executor.js"), joinpath(root, "mantle-executor.js"); force=true)
-    for demo in specs
-        demo.id in selected && capture_demo(root, demo)
+    for demo in (filter(d -> d.id in selected, specs)..., gltf_specs...)
+        capture_demo(root, demo)
     end
     return export_page(root; selected)
+end
+
+function main(args)
+    sam2_export = nothing
+    gltf_scenes = nothing
+    while !isempty(args) && startswith(first(args), "--")
+        flag = popfirst!(args)
+        isempty(args) && error("Missing directory for $flag")
+        if flag == "--sam2-export"
+            sam2_export = popfirst!(args)
+        elseif flag == "--gltf-scenes"
+            gltf_scenes = popfirst!(args)
+        else
+            error("Unknown option $flag")
+        end
+    end
+    isempty(args) && error("Usage: julia --project=. DemoApp/web/build.jl [--sam2-export PATH] [--gltf-scenes DIR] OUTPUT [DEMO...]")
+    output = popfirst!(args)
+    build(output; selected=isempty(args) ? nothing : args, sam2_export, gltf_scenes)
 end
 
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    args = copy(ARGS)
-    sam2_export = nothing
-    if !isempty(args) && first(args) == "--sam2-export"
-        popfirst!(args)
-        sam2_export = popfirst!(args)
-    end
-    isempty(args) && error("Usage: julia --project=. DemoApp/web/build.jl [--sam2-export PATH] OUTPUT [DEMO...]")
-    output = popfirst!(args)
-    WebDemos.build(output; selected=isempty(args) ? nothing : args, sam2_export)
+    WebDemos.main(copy(ARGS))
 end

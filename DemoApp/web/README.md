@@ -10,11 +10,17 @@ more samples until Stop.
 Start SAM 2.1, click the image, and choose among three mask proposals. Another
 click reuses the current image embedding.
 
+The Hikari scene picker includes two textured glTF samples when their captures
+are present. MeshIO loads the models at build time and RayMakie maps their
+materials into Hikari. The previews use the same progressive rendering and
+camera controls as the studio logo.
+
 ## Build and preview
 
 Use the active Julia project with the JuliaVision runners, Hikari, Bonito,
-ElectronCall, and WebGPU checkouts of Mantle and Lava. Mantle needs the
-`record_call` and `max_heap_size` options to export the commands.
+ElectronCall, MeshIO, RayMakie, ImageFiltering, and WebGPU checkouts of Mantle
+and Lava. Mantle needs the `record_call` and `max_heap_size` options to export
+the commands.
 
 ```sh
 julia --project=. /path/to/JuliaVision/DemoApp/web/build.jl /tmp/juliavision-pages
@@ -24,6 +30,12 @@ python3 -m http.server --bind 127.0.0.1 --directory /tmp/juliavision-pages 8000
 Open `http://127.0.0.1:8000/` in a WebGPU browser. To export a subset, append any
 of `hikari neurallut depth oidn uvdoc sam2` to the build command. Depth Anything
 and SAM 2.1 require `shader-f16` and `subgroups` on the visitor's adapter.
+
+To include the Hikari glTF presets, download `Lantern.glb` and `Avocado.glb` into
+one directory and pass `--gltf-scenes DIR` before the output directory.
+The capture puts each model under studio lighting and caps texture dimensions
+at 1024 pixels for browser memory. [Lantern](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Lantern) ·
+[Avocado](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Avocado)
 
 SAM 2.1 uses the Tiny checkpoint at 512 pixels. Export it from the JuliaVision
 checkout, then supply the graph directory to the capture build.

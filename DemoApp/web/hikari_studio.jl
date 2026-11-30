@@ -57,13 +57,7 @@ function studio_materials(; facets = 4, facet_depth = 0.035, crack_scale = 3.5, 
     return (green, red, purple)
 end
 
-function scene(device)
-    world = Hikari.Scene(; backend=device, hw_accel=false)
-    roughness = map_range(xyz().z, 0.0, 2.5, 0.12, 0.85)
-    push!(world, cove(), Hikari.Principled(; base_color=(0.08, 0.08, 0.09), roughness))
-    for (center, material) in zip(dot_centers(; gap=0.45), studio_materials(; glow=6, dispersion=1))
-        push!(world, sphere_mesh(center, 1; n=24), material)
-    end
+function light_panels!(world)
     for (center, u, v, color, strength) in (
         ((0, 2.5, 9), (10, 0, 0), (0, 6, 0), (1, 0.97, 0.92), 2f0),
         ((-7.5, 0.5, 3.5), (0, 3, 0), (0, 0, 6), (0.85, 0.9, 1), 10f0),
@@ -71,6 +65,17 @@ function scene(device)
     )
         push!(world, panel(center, u, v), Hikari.Emission(; color, strength, two_sided=true))
     end
+    return world
+end
+
+function scene(device)
+    world = Hikari.Scene(; backend=device, hw_accel=false)
+    roughness = map_range(xyz().z, 0.0, 2.5, 0.12, 0.85)
+    push!(world, cove(), Hikari.Principled(; base_color=(0.08, 0.08, 0.09), roughness))
+    for (center, material) in zip(dot_centers(; gap=0.45), studio_materials(; glow=6, dispersion=1))
+        push!(world, sphere_mesh(center, 1; n=24), material)
+    end
+    light_panels!(world)
     push!(world, sphere_mesh(Point3f(0, 4.5, 0.6), 0.3; n=24),
           Hikari.Emission(color=(1, 0.95, 0.85), strength=900f0))
     Hikari.sync!(world)

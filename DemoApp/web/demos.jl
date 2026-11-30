@@ -11,10 +11,9 @@ const STUDIO_EYE = Point3f(0, -12, 5.5)
 const STUDIO_TARGET = Point3f(0, 0, 0.9)
 const STUDIO_FOV = 30f0
 
-function studio_film(device, resolution=256)
+function studio_film(device, resolution=256; eye=STUDIO_EYE, target=STUDIO_TARGET, fov=STUDIO_FOV)
     film = Hikari.Film(device, Hikari.Film(Point2f(resolution, resolution)))
-    camera = Hikari.PerspectiveCamera(STUDIO_EYE, STUDIO_TARGET, film;
-                                     up=Vec3f(0, 0, 1), fov=STUDIO_FOV)
+    camera = Hikari.PerspectiveCamera(eye, target, film; up=Vec3f(0, 0, 1), fov)
     return film, camera
 end
 
@@ -36,9 +35,9 @@ function studio_camera_matrices(camera)
               view=start + fieldoffset(typeof(transform), 2))
 end
 
-function hikari(c, device)
-    scene = StudioLogo.scene(device)
-    film, camera = studio_film(device, 512)
+function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, target=STUDIO_TARGET, fov=STUDIO_FOV)
+    scene = scene_builder(device)
+    film, camera = studio_film(device, 512; eye, target, fov)
     integrator = Hikari.VolPath(; samples=1, max_depth=24)
     denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=512)
     filtered = similar(film.framebuffer)
@@ -95,7 +94,7 @@ function hikari(c, device)
         denoise = length(c.steps)
         frame!(c, pixels!(true); channels=4)
         c.steps[marker] = (; name="camera", args=(; reset, sample, guides, preview, denoise,
-            last=length(c.steps), matrices, eye=Tuple(STUDIO_EYE), target=Tuple(STUDIO_TARGET), fov=STUDIO_FOV))
+            last=length(c.steps), matrices, eye=Tuple(eye), target=Tuple(target), fov))
         @assert all(step -> step.name in ("submit", "replay", "finish", "readBuffer", "frame"),
                     @view c.steps[reset+1:end])
         return image

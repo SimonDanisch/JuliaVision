@@ -554,6 +554,19 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
     const compare = card.querySelector("[data-compare]");
     const masks = card.querySelector("[data-mask]");
     const upload = card.querySelector("input[type=file]");
+    const scene = card.querySelector("[data-hikari-scene]");
+    const source = card.querySelector("[data-model-source]");
+    scene?.addEventListener("change", () => {
+        const option = scene.selectedOptions[0];
+        card.dataset.manifest = option.value;
+        poster.src = option.dataset.poster;
+        poster.alt = option.textContent + " preview";
+        poster.hidden = false;
+        canvas.hidden = true;
+        source.href = option.dataset.source ?? "";
+        source.hidden = !option.dataset.source;
+        status.textContent = "Ready";
+    });
     if (upload) {
         const original = poster.src;
         let local;
@@ -586,6 +599,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         active = controller;
         for (const button of document.querySelectorAll("[data-start]")) button.disabled = true;
         if (upload) upload.disabled = true;
+        if (scene) scene.disabled = true;
         stop.disabled = false;
         try {
             try {
@@ -599,6 +613,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         } finally {
             active = undefined;
             if (upload) upload.disabled = false;
+            if (scene) scene.disabled = false;
             stop.disabled = true;
             for (const button of document.querySelectorAll("[data-start]")) button.disabled = false;
         }
