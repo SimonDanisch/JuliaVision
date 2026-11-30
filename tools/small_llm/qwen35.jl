@@ -65,6 +65,29 @@ function embedding!(out, weight, token, width::Int32)
     end
     nothing
 end
+
+# Read one row of the tied projection without materializing a second, dense
+# copy of the vocabulary. Q6_K's four planes are contiguous by vocabulary row.
+function embedding_q6k!(out, ql, qh, sc, d, token, width::Int32)
+    i = Int32(KI.get_global_id().x) - Int32(1)
+    i < width || return nothing
+    b, j = i >> 8, i & Int32(255)
+    half, quadrant, lane = j >> 7, (j >> 5) & Int32(3), j & Int32(31)
+    @inbounds row = token[1]
+    block = row * (width >> 8) + b
+    lo = (half << 6) + ((quadrant & Int32(1)) << 5) + lane
+    hi = (half << 5) + lane
+    @inbounds begin
+        low = DK.q6k_word(ql[(block << 3) + (lo >> 4) + Int32(1)], (lo >> 2) & Int32(3))
+        high = DK.q6k_word(qh[(block << 2) + (hi >> 4) + Int32(1)], (hi >> 2) & Int32(3))
+        low_shift = ((lo & Int32(3)) << 3) + ((quadrant >> 1) << 2)
+        high_shift = ((hi & Int32(3)) << 3) + (quadrant << 1)
+        q = ((low >> low_shift) & 0x0f) | (((high >> high_shift) & 0x03) << 4)
+        scale = Float32(d[block + Int32(1)]) * Float32(DK.q6k_scale(sc[block + Int32(1)], j >> 4))
+        out[i + Int32(1)] = scale * Float32(Int32(q) - Int32(32))
+    end
+    return nothing
+end
 function add!(x, branch, n::Int32)
     i=Int32(KI.get_global_id().x)
     i<=n && (@inbounds x[i]+=branch[i])
@@ -186,11 +209,16 @@ dispatch(g::Mantle.Graph,f,args,n;group=256,name=string(nameof(f))) =
 dispatch(g::DK.SemanticGraph,f,args,n;group=256,name=string(nameof(f))) =
     DK.semantickernel!(g,f,args,n;group,name)
 
-for (kernel,writes) in ((advance_decode!,(1,2,3)),(embedding!,(1,)),(add!,(1,)),(swiglu!,(1,)),
+for (kernel,writes) in ((advance_decode!,(1,2,3)),(embedding!,(1,)),(embedding_q6k!,(1,)),(add!,(1,)),(swiglu!,(1,)),
                         (repeat_qk!,(1,2)),(prepare_kv!,(1,2)),(attention_partial!,(1,2,3)),
                         (attention_grouped!,(1,2,3)))
     @eval DK.kernelresults(::typeof($kernel))=$writes
 end
+
+declare_embedding!(g, out, weight, token, width) =
+    dispatch(g, embedding!, (out, weight, token, Int32(width)), width; name="embedding")
+declare_embedding!(g, out, weight::DK.Q6KMatrix, token, width) =
+    dispatch(g, embedding_q6k!, (out, DK.kqarrays(weight)..., token, Int32(width)), width; name="embedding")
 
 # Weight objects a model hands to declared operations, by key.
 semanticweights(key,w)=(key=>w,)
@@ -335,7 +363,9 @@ function session(m::Model;capacity=4096,debug_layers=false,logit_hook=nothing,pr
         pm=scratch(nqh*chunks);ps=scratch(nqh*chunks);pa=scratch(nqh*chunks*256)
         wt(name)=m.weights[name]
         eps=Float32(c.rms_norm_eps);theta=Float32(c.rope_parameters.rope_theta)
-        dispatch(g,embedding!,(x,wt("embed_tokens.weight"),token,Int32(w)),w;name="embedding")
+        max_lanes = min(DK.GDN_LANES, Mantle.caps(m.device).workgrouplimit ÷ 128)
+        lanes = max_lanes >= 4 ? 4 : max_lanes >= 2 ? 2 : 1
+        declare_embedding!(g,x,wt("embed_tokens.weight"),token,w)
         for il in 0:Int(c.num_hidden_layers)-1
             p="layers.$il."
             dispatch(g,BR.rmsnorm_batch_kernel!,
@@ -354,8 +384,8 @@ function session(m::Model;capacity=4096,debug_layers=false,logit_hook=nothing,pr
                 v=Mantle.viewof(conv,(vd,);offset=2kd)
                 dispatch(g,DK.gated_delta_net_kernel!,
                     (gdn,state,rq,rk,v,alpha,beta,wt(a*"dt_bias"),wt(a*"A_log"),z,
-                     wt(a*"norm.weight"),eps,Int32(nh),Int32(nh),Val(DK.GDN_LANES)),
-                    nh*128*DK.GDN_LANES;group=128*DK.GDN_LANES,name=a*"gdn")
+                     wt(a*"norm.weight"),eps,Int32(nh),Int32(nh),Val(lanes)),
+                    nh*128*lanes;group=128*lanes,name=a*"gdn")
                 linear!(g,branch,wt(a*"out_proj.weight"),gdn;name=a*"out")
             else
                 a=p*"self_attn."

@@ -33,6 +33,8 @@ const DEMO_CATALOG = (
     (; id="uvdoc", title="UVDoc", detail="Straighten a photo of a curved page.", image_input=true),
     (; id="sam2", title="SAM 2.1", detail="Use points to refine a mask around an object.", image_input=true),
 )
+const QWEN_DEMO = (; id="qwen", title="Qwen3.5 · 0.8B",
+    detail="Generate text on your GPU with the quantized Qwen3.5 model.", image_input=false)
 
 function scene_option(scene, title; source="")
     return D.option(title; value=scene.manifest, Symbol("data-poster") => scene.poster,
@@ -41,6 +43,7 @@ function scene_option(scene, title; source="")
 end
 
 function card(demo)
+    text = demo.id == "qwen"
     upload = demo.image_input ? D.label("Your image", D.input(; type="file", accept="image/*"), class="upload") : nothing
     camera = demo.id == "hikari"
     reset = camera ? D.button("Reset camera"; type="button", disabled=true, Symbol("data-camera-reset") => "") : nothing
@@ -48,9 +51,13 @@ function card(demo)
         scene_option(demo, "Studio logo"),
         (scene_option(s, s.title; s.source) for s in demo.scenes)...;
         Symbol("data-hikari-scene") => ""); class="scene-picker")
-    source = isempty(demo.scenes) ? nothing : D.a("Scene source"; hidden=true, Symbol("data-model-source") => "")
+    source = if text
+        D.a("Model license"; href="qwen-license.txt", Symbol("data-model-source") => "")
+    elseif !isempty(demo.scenes)
+        D.a("Scene source"; hidden=true, Symbol("data-model-source") => "")
+    end
     segmentation = demo.id == "sam2"
-    compare = demo.id in ("hikari", "sam2") ? nothing :
+    compare = text || demo.id in ("hikari", "sam2") ? nothing :
         D.button("Show input"; type="button", hidden=true, Symbol("data-compare") => "")
     choices = segmentation ? D.label("Mask ", D.select(
         (D.option(string(i); value=string(i - 1)) for i in 1:3)...;
@@ -61,11 +68,18 @@ function card(demo)
         D.button("Undo point"; type="button", Symbol("data-undo-point") => ""),
         D.button("Clear points"; type="button", Symbol("data-clear-points") => "");
         class="controls prompt-controls", hidden=true, Symbol("data-points") => "") : nothing
-    return D.article(
-        D.header(D.h2(demo.title), D.p(demo.detail; Symbol("data-detail") => "")),
+    content = if text
+        D.div(D.label("Prompt", D.textarea("Why does the Moon look bigger near the horizon?";
+            maxlength=512, rows=3, Symbol("data-text-prompt") => "")),
+            D.pre(; Symbol("data-text-output") => "", hidden=true); class="text-demo")
+    else
         D.div(D.img(; src=demo.poster, alt="$(demo.title) preview"),
               D.canvas(; hidden=true, Symbol("aria-label") => "$(demo.title) output");
-              class=segmentation ? "image segmentation" : "image"),
+              class=segmentation ? "image segmentation" : "image")
+    end
+    return D.article(
+        D.header(D.h2(demo.title), D.p(demo.detail; Symbol("data-detail") => "")),
+        content,
         D.p(demo.resources; class="resources", Symbol("data-resources") => ""),
         D.div(D.button("Start"; type="button", Symbol("data-toggle") => "",
                        Symbol("data-running") => "false"),
@@ -74,7 +88,7 @@ function card(demo)
         camera ? D.p("Drag to orbit · Right-drag or Shift-drag to pan · Scroll or pinch to zoom"; class="camera-help") : nothing,
         D.div(D.span(; class="spinner", hidden=true, Symbol("aria-hidden") => "true"),
               D.p("Ready"; role="status"); class="status");
-        class="demo", Symbol("data-manifest") => demo.manifest)
+        class="demo", id=demo.id, Symbol("data-manifest") => demo.manifest)
 end
 
 function maelstrom_card(still)
@@ -90,16 +104,19 @@ function page(demos, executor_file, features, still)
         script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
         style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
         executor = Bonito.url(session, Bonito.Asset(executor_file))
+        tokenizer = any(d -> d.id == "qwen", demos) ?
+            Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "qwen-tokenizer.js"))) : ""
         cards = collect(map(card, demos))
         still === nothing || insert!(cards, 2, maelstrom_card(still))
         return D.main(
             D.link(; rel="stylesheet", href=style),
             D.nav(D.a("JuliaVision on GitHub"; href="https://github.com/SimonDanisch/JuliaVision")),
             D.header(D.h1("JuliaVision on WebGPU"),
-                     D.p("Run Julia’s image models and path tracer on your device.")),
+                     D.p("Run Julia’s models and path tracer on your device.")),
             D.section(cards...; class="demos", Symbol("aria-label") => "JuliaVision demos"),
             D.script(""; type="module", src=script);
-            Symbol("data-executor") => executor, Symbol("data-features") => join(features, ' '))
+            Symbol("data-executor") => executor, Symbol("data-features") => join(features, ' '),
+            Symbol("data-tokenizer") => tokenizer)
     end
 end
 
@@ -141,24 +158,26 @@ end
 
 function capture_files(root, id)
     poster, manifest = id * ".png", id * ".json"
-    for file in (poster, manifest)
+    for file in (id == "qwen" ? (manifest, "qwen-license.txt") : (poster, manifest))
         isfile(joinpath(root, file)) || error("Missing WebGPU capture file: $file")
     end
-    fingerprint = first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
+    preview = id == "qwen" ? nothing : "$poster?v=" * first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
     capture = JSON3.read(read(joinpath(root, manifest)))
     resources = resource_summary(root, manifest, capture.steps)
-    return (; poster="$poster?v=$fingerprint", manifest, resources, features=String.(capture.features))
+    return (; poster=preview, manifest, resources, features=String.(capture.features))
 end
 
-function export_page(output; selected=map(d -> d.id, DEMO_CATALOG))
+function export_page(output; selected=nothing)
     root = abspath(output)
+    catalog = isfile(joinpath(root, "qwen.json")) ? (DEMO_CATALOG..., QWEN_DEMO) : DEMO_CATALOG
+    selected === nothing && (selected = map(d -> d.id, catalog))
     isempty(selected) && throw(ArgumentError("Select at least one demo"))
-    all(id -> any(d -> d.id == id, DEMO_CATALOG), selected) ||
+    all(id -> any(d -> d.id == id, catalog), selected) ||
         throw(ArgumentError("Unknown demo name"))
     executor_file = joinpath(root, "mantle-executor.js")
     isfile(executor_file) || error("Missing Mantle WebGPU executor")
     isdir(joinpath(root, "store")) || error("Missing WebGPU capture store")
-    demos = map(filter(d -> d.id in selected, DEMO_CATALOG)) do demo
+    demos = map(filter(d -> d.id in selected, catalog)) do demo
         scenes = if demo.id == "hikari"
             [merge(s, capture_files(root, s.id)) for s in HIKARI_SCENES
              if isfile(joinpath(root, s.id * ".json"))]

@@ -18,6 +18,12 @@ four points to refine the mask. Turn on Exclude or Shift-click for a negative
 point. Undo removes the last point and Clear starts a fresh selection. All
 prompts reuse the current image embedding.
 
+The Qwen3.5 0.8B card runs the Mantle text decoder on the browser GPU. It
+accepts a single prompt, streams up to 128 generated tokens, and shares the
+Start/Stop lifecycle with the other demos. The browser export has a
+256-token context and uses Q4_K projections with a tied Q6_K embedding and
+output projection.
+
 The Hikari scene picker includes the Blackhole film's Schwarzschild medium.
 The camera traces through a real GRMHD snapshot, including light bending and
 Doppler shifts. The default camera stays outside the plasma volume.
@@ -57,6 +63,12 @@ For Breeze, pass `--breeze-volume FILE` with RayDemo's
 `Volumes/bomex_1024.nanovdb`. The capture preserves the original cloud density
 and camera. Pass `--maelstrom-still FILE` with a ray-traced Maelstrom PNG to
 include the gallery card. Both assets are published with the capture archive.
+
+To include Qwen, pass `--qwen-checkpoint DIR` with the checkpoint, its
+safetensors index, `config.json`, `tokenizer.json`, and `LICENSE` from
+[Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B/tree/2fc06364715b967f1860aea9cf38778875588b17).
+The build quantizes the weights on the native Mantle device and records the
+portable decode plan and browser assets.
 
 ## Live GLB uploads
 

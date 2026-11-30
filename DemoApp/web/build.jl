@@ -31,16 +31,18 @@ end
 
 function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothing,
                blackhole_film=nothing, blackhole_snapshot=nothing,
-               breeze_volume=nothing, maelstrom_still=nothing)
+               breeze_volume=nothing, maelstrom_still=nothing, qwen_checkpoint=nothing)
     root = abspath(output)
     specs = DEMOS
     if sam2_export !== nothing
         sam2_spec = (; last(DEMO_CATALOG)..., run=(c, d) -> sam2(c, d, sam2_export), memory=336<<20)
         specs = (DEMOS..., sam2_spec)
     end
-    selected === nothing && (selected = map(d -> d.id, specs))
-    all(id -> any(d -> d.id == id, specs), selected) ||
-        throw(ArgumentError("Unknown demo name. Building SAM 2 requires --sam2-export."))
+    available = map(d -> d.id, specs)
+    qwen_checkpoint === nothing || (available = (available..., "qwen"))
+    selected === nothing && (selected = available)
+    all(in(available), selected) ||
+        throw(ArgumentError("Unknown demo name. SAM 2 requires --sam2-export and Qwen requires --qwen-checkpoint."))
     isempty(selected) && error("Select at least one demo")
     (blackhole_film === nothing) == (blackhole_snapshot === nothing) ||
         throw(ArgumentError("Supply both --blackhole-film and --blackhole-snapshot"))
@@ -64,6 +66,10 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
     for demo in (filter(d -> d.id in selected, specs)..., gltf_specs..., blackhole_specs..., breeze_specs...)
         Base.invokelatest(capture_demo, root, demo)
     end
+    if "qwen" in selected
+        isdefined(@__MODULE__, :capture_qwen) || include("qwen_demo.jl")
+        Base.invokelatest(capture_qwen, root, abspath(qwen_checkpoint))
+    end
     if maelstrom_still !== nothing && "hikari" in selected
         cp(maelstrom_still, joinpath(root, "maelstrom.png"))
     end
@@ -77,6 +83,7 @@ function main(args)
     blackhole_snapshot = nothing
     breeze_volume = nothing
     maelstrom_still = nothing
+    qwen_checkpoint = nothing
     while !isempty(args) && startswith(first(args), "--")
         flag = popfirst!(args)
         isempty(args) && error("Missing directory for $flag")
@@ -92,6 +99,8 @@ function main(args)
             breeze_volume = popfirst!(args)
         elseif flag == "--maelstrom-still"
             maelstrom_still = popfirst!(args)
+        elseif flag == "--qwen-checkpoint"
+            qwen_checkpoint = popfirst!(args)
         else
             error("Unknown option $flag")
         end
@@ -99,7 +108,7 @@ function main(args)
     isempty(args) && error("Usage: julia --project=. DemoApp/web/build.jl [OPTIONS] OUTPUT [DEMO...]")
     output = popfirst!(args)
     build(output; selected=isempty(args) ? nothing : args, sam2_export, gltf_scenes,
-          blackhole_film, blackhole_snapshot, breeze_volume, maelstrom_still)
+          blackhole_film, blackhole_snapshot, breeze_volume, maelstrom_still, qwen_checkpoint)
 end
 
 end

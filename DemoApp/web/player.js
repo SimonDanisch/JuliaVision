@@ -62,7 +62,8 @@ async function materialize(value, signal, bitmap, inputRect, onAsset) {
         onAsset();
         let response = await loadAsset(value.file, signal);
         if (value.gzip) response = new Response(response.body.pipeThrough(new DecompressionStream("gzip")));
-        return value.encoding === "wgsl" ? response.text() : new Uint8Array(await response.arrayBuffer());
+        return value.encoding === "wgsl" || value.encoding === "json"
+            ? response.text() : new Uint8Array(await response.arrayBuffer());
     }
     return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, item]) =>
         [key, await materialize(item, signal, bitmap, inputRect, onAsset)])));
@@ -456,6 +457,46 @@ async function runHikari(card, camera, config, steps, loadStep, execute, signal)
     }
 }
 
+async function runText(card, config, prompt, steps, loadStep, execute, signal) {
+    const output = card.querySelector("[data-text-output]");
+    const decoder = new TextDecoder();
+    const { tokenizer, ids } = prompt;
+    const stepToken = async (token, readResult) => {
+        let bytes;
+        for (let index = config.start; index < config.last; index++) {
+            signal.throwIfAborted();
+            const step = steps[index];
+            if (!readResult && step.name === "readBuffer") continue;
+            let args = await loadStep(index);
+            if (index === config.start) {
+                const [[upload], ...rest] = args;
+                const data = new Uint8Array(4);
+                new DataView(data.buffer).setInt32(0, token, true);
+                args = [[{ ...upload, data }], ...rest];
+            }
+            bytes = await execute(step, args) ?? bytes;
+        }
+        if (bytes) return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getInt32(0, true);
+    };
+    output.textContent = "";
+    output.hidden = false;
+    showStatus(card, "Reading prompt…", true);
+    let token;
+    for (let i = 0; i < ids.length; i++) {
+        token = await stepToken(ids[i], i === ids.length - 1);
+        await yieldToPage();
+    }
+    const limit = Math.min(128, config.context - ids.length);
+    showStatus(card, "Generating…", true);
+    for (let count = 0; count < limit && token !== config.eos && !tokenizer.stop.has(token); count++) {
+        output.textContent += decoder.decode(tokenizer.bytes(token), { stream: true });
+        if (count + 1 < limit) token = await stepToken(token, true);
+        await yieldToPage();
+    }
+    output.textContent += decoder.decode();
+    showStatus(card, "Complete");
+}
+
 async function runDemo(card, stopSignal, retry = false) {
     const canvas = card.querySelector("canvas");
     const poster = card.querySelector("img");
@@ -474,6 +515,21 @@ async function runDemo(card, stopSignal, retry = false) {
         if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
         const capture = await response.json();
         if (capture.version !== 1) throw new Error("Unsupported demo export version");
+        const textConfig = capture.steps.find(step => step.name === "text")?.args;
+        let textPrompt;
+        if (textConfig) {
+            const prompt = card.querySelector("[data-text-prompt]").value;
+            if (!prompt.trim()) throw new Error("Enter a prompt to generate text.");
+            const moduleURL = document.querySelector("[data-executor]").dataset.tokenizer;
+            const [{ qwenTokenizer }, json] = await Promise.all([
+                import(new URL(moduleURL, root).href),
+                materialize(textConfig.tokenizer, signal, null, null, () => {})
+            ]);
+            const tokenizer = qwenTokenizer(JSON.parse(json));
+            const ids = tokenizer.prompt(prompt);
+            if (ids.length >= textConfig.context) throw new Error("Shorten the prompt to fit the model’s context.");
+            textPrompt = { tokenizer, ids };
+        }
         if (file) bitmap = await createImageBitmap(file);
         webgpu = await executor();
         signal.throwIfAborted();
@@ -490,11 +546,12 @@ async function runDemo(card, stopSignal, retry = false) {
         if (missing.length) throw new Error(`GPU features required by this demo: ${missing.join(", ")}`);
         const repeatTo = capture.steps.findIndex(step => step.name === "repeat");
         const cameraConfig = capture.steps.find(step => step.name === "camera")?.args;
-        const repeatFrom = cameraConfig?.reset ?? capture.steps[repeatTo]?.args.start ?? 0;
+        const repeatFrom = cameraConfig?.reset ?? textConfig?.start ?? capture.steps[repeatTo]?.args.start ?? 0;
         // SAM 2's image predictor resizes to a square. Its normalized clicks
         // and mask output cover the entire source image, even for wide uploads.
         const inputRect = masks ? (_, width, height) => [0, 0, width, height] : imageFit;
-        const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom, cameraConfig?.last ?? repeatTo, inputRect);
+        const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom,
+            cameraConfig?.last ?? textConfig?.last ?? repeatTo, inputRect);
         const settingUp = cameraConfig ? "Setting up scene…" : "Setting up model…";
         const downloading = () => showStatus(card, "Downloading shaders and data…", true);
         showStatus(card, settingUp, true);
@@ -539,6 +596,10 @@ async function runDemo(card, stopSignal, retry = false) {
             if (step.name === "camera") {
                 if (!cameraConfig.initial_samples) showStatus(card, "Tracing first samples…", true);
                 await runHikari(card, camera, cameraConfig, capture.steps, loadStep, execute, signal);
+                return;
+            }
+            if (step.name === "text") {
+                await runText(card, textConfig, textPrompt, capture.steps, loadStep, execute, signal);
                 return;
             }
             if (step.name === "prompt") {
@@ -658,6 +719,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
     const compare = card.querySelector("[data-compare]");
     const masks = card.querySelector("[data-mask]");
     const upload = card.querySelector("input[type=file]");
+    const textPrompt = card.querySelector("[data-text-prompt]");
     const scene = card.querySelector("[data-hikari-scene]");
     const source = card.querySelector("[data-model-source]");
     scene?.addEventListener("change", () => {
@@ -704,6 +766,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         toggle.textContent = value ? "Stop" : "Start";
         if (upload) upload.disabled = value;
         if (scene) scene.disabled = value;
+        if (textPrompt) textPrompt.disabled = value;
     }
     toggle.addEventListener("click", () => {
         if (active?.card === card) {
