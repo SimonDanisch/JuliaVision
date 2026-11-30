@@ -93,16 +93,16 @@ function lstmweights(D, H)
     Random.seed!(7)
     w = Dict{String,Any}()
     for p in ("wih0", "wih1"); w[p] = 0.3f0 .* randn(Float32, D, 4H); end
-    for p in ("whh0", "whh1"); w[p] = 0.3f0 .* randn(Float32, H, 4H); end
+    for p in ("whh0", "whh1"); w[p] = (0.6f0 / sqrt(Float32(H))) .* randn(Float32, H, 4H); end
     for p in ("bih0", "bih1", "bhh0", "bhh1"); w[p] = 0.2f0 .* randn(Float32, 4H); end
     w["h0"] = 0.1f0 .* randn(Float32, H, 1, 2)
     w["c0"] = 0.1f0 .* randn(Float32, H, 1, 2)
     return w
 end
 
-function declaredlstm(be)
+function declaredlstm(be; H=4)
 @testset "a declared bidirectional LSTM matches the definition" begin
-    D, H, T = 6, 4, 5
+    D, T = 6, 5
     w = lstmweights(D, H)
     Random.seed!(11)
     xh = 0.5f0 .* randn(Float32, D, T, 1)
@@ -151,6 +151,7 @@ let bes = MM.eachbackend()
     isempty(bes) && @info "no usable backend; skipping the declared LSTM"
     for be in bes
         declaredlstm(be)
+        declaredlstm(be; H=257)
         lstmstate(be)
     end
 end

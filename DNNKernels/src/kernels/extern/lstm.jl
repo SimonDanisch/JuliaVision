@@ -24,10 +24,11 @@
 # Kokoro, 917k MACs down to 262k — and, more importantly, leaves a loop whose
 # body is small enough to live inside one workgroup.
 #
-# ## One workgroup, `4H` threads, the whole sequence
+# ## One workgroup for the whole sequence
 #
-# `h` and `c` stay in shared memory for the entire loop; thread `g` owns gate `g`
-# and reads `W_hh[:, g]`, which is contiguous in the reversed layout. Two barriers
+# `h` and `c` stay in shared memory. Use one lane per gate when the workgroup
+# limit permits it. On smaller workgroups each lane computes a strided subset
+# of the gates with the same accumulation order. Two barriers
 # per step: one after the gates are written, one after `h`/`c` are updated. The
 # alternative — a dispatch per timestep — is 2T launches at 63 us each, which for
 # a 98-frame sequence is 12 ms of host time for 26 MFLOP of arithmetic.
@@ -49,7 +50,7 @@
 # loop, so it pays for itself at `T = 2`.
 
 """
-    lstm_kernel!(out, Gx, WhhT, bhh, h0, c0, T, rowoff, Val(H), Val(reverse))
+    lstm_kernel!(out, Gx, WhhT, bhh, h0, c0, T, rowoff, Val(H), Val(reverse), Val(group))
 
 One direction of a single-layer LSTM over a whole sequence.
 
@@ -72,15 +73,15 @@ the `4H` axis.
 """
 function lstm_kernel!(
         out, Gx, WhhT, bhh, h0, c0,
-        T::Int, rowoff::Int, ::Val{H}, ::Val{REV}) where {H,REV}
+        T::Int, rowoff::Int, ::Val{H}, ::Val{REV}, ::Val{GROUP}) where {H,REV,GROUP}
     gates = KI.localmemory(Float32, Val((4H,)))
     hs = KI.localmemory(Float32, Val((H,)))
     cs = KI.localmemory(Float32, Val((H,)))
 
-    g = KI.get_local_id().x                 # 1 .. 4H, one per gate
-    @inbounds if g <= H
-        hs[g] = h0[g]
-        cs[g] = c0[g]
+    lane = KI.get_local_id().x
+    @inbounds for h in lane:GROUP:H
+        hs[h] = h0[h]
+        cs[h] = c0[h]
     end
     KI.barrier()
 
@@ -89,7 +90,9 @@ function lstm_kernel!(
         # writes each result at its OWN timestep, so the two halves of the
         # output line up.
         t = REV ? T - step + 1 : step
-        @inbounds begin
+        @inbounds for chunk in 0:(cld(4H, GROUP) - 1)
+            g = lane + chunk * GROUP
+            4H % GROUP != 0 && g > 4H && continue
             acc = bhh[g] + Gx[g, t]
             for k in 1:H
                 # `WhhT[g, k]`: adjacent threads, adjacent addresses.
@@ -98,21 +101,23 @@ function lstm_kernel!(
             gates[g] = acc
         end
         KI.barrier()
-        @inbounds if g <= H
-            i = 1.0f0 / (1.0f0 + exp(-gates[g]))
-            f = 1.0f0 / (1.0f0 + exp(-gates[g + H]))
-            z = tanh(gates[g + 2H])
-            o = 1.0f0 / (1.0f0 + exp(-gates[g + 3H]))
-            c = muladd(f, cs[g], i * z)
-            cs[g] = c
+        @inbounds for h in lane:GROUP:H
+            i = 1.0f0 / (1.0f0 + exp(-gates[h]))
+            f = 1.0f0 / (1.0f0 + exp(-gates[h + H]))
+            z = tanh(gates[h + 2H])
+            o = 1.0f0 / (1.0f0 + exp(-gates[h + 3H]))
+            c = muladd(f, cs[h], i * z)
+            cs[h] = c
             hv = o * tanh(c)
-            hs[g] = hv
-            out[rowoff + g, t] = hv
+            hs[h] = hv
+            out[rowoff + h, t] = hv
         end
         KI.barrier()
     end
     return nothing
 end
+
+lstmgroup(device, H) = min(4H, caps(device).workgrouplimit)
 
 """
     lstmconfig(op, x, ps) -> (D, nsteps, H, ndir)
@@ -185,8 +190,9 @@ function lstm!(ctx, out, x, w_ih, w_hh, b_ih, b_hh, h0, c0, T::Int, H::Int,
     # `(H, 4H)` -> `(4H, H)`, so the loop below reads coalesced. See the header.
     WhhT = similar(w_hh, eltype(w_hh), 4H, H)
     permutedims!(WhhT, w_hh, (2, 1))
+    group = lstmgroup(ctx.backend, H)
     harnesslaunch!(ctx.backend, lstm_kernel!, out, Gx, WhhT, b_hh, h0, c0, T, rowoff,
-                              Val(H), Val(reverse);
-                              ndrange = 4H, workgroupsize = 4H)
+                              Val(H), Val(reverse), Val(group);
+                              ndrange = group, workgroupsize = group)
     return out
 end

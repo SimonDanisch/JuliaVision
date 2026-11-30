@@ -3947,7 +3947,7 @@ Three passes per direction and one of them is the recurrence:
     `W_ih x_t` does not depend on `h`, which is what leaves a sequential loop
     small enough to fit in one workgroup;
   * `w_hh` transposed to `(4H, H)`, which is worth 6x inside the loop;
-  * `lstm_kernel!`, one workgroup of `4H` threads carrying `h` and `c` in shared
+  * `lstm_kernel!`, one workgroup carrying `h` and `c` in shared
     memory across every timestep.
 
 `kernels/extern/lstm.jl` has the arithmetic and the measurements. What changes
@@ -3993,6 +3993,7 @@ function emitop!(emitctx::EmitCtx, op::Op, ::Val{Symbol("lstm.input")})
     outm = M.viewof(out, (ndir * H, nsteps))
     x2 = M.viewof(x, (D, nsteps))
     h0, c0 = hx[1], hx[2]
+    group = lstmgroup(emitctx.dev, H)
     for d in 0:(ndir - 1)
         w_ih, w_hh, b_ih, b_hh = ps[4d + 1], ps[4d + 2], ps[4d + 3], ps[4d + 4]
         # `(D, 4H)` -> `(4H, D)` and `(H, 4H)` -> `(4H, H)`: one parent stride
@@ -4011,8 +4012,8 @@ function emitop!(emitctx::EmitCtx, op::Op, ::Val{Symbol("lstm.input")})
                     (outm, Gx, WhhT, b_hh,
                      M.viewof(h0, (H,); offset = plane),
                      M.viewof(c0, (H,); offset = plane),
-                     nsteps, d * H, Val(H), Val(d == 1)),
-                    4H; group = 4H, name = "$(op.id).dir$(d)")
+                     nsteps, d * H, Val(H), Val(d == 1), Val(group)),
+                    group; group, name = "$(op.id).dir$(d)")
     end
     return (out,)
 end
