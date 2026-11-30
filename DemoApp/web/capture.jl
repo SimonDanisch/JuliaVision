@@ -5,13 +5,18 @@ struct Capture
     steps::Vector{NamedTuple}
     lock::ReentrantLock
     features::Set{String}
+    weight_ranges::Dict{String,NamedTuple}
 end
 
-Capture(root) = Capture(root, NamedTuple[], ReentrantLock(), Set{String}())
+Capture(root; weight_ranges=Dict{String,NamedTuple}()) =
+    Capture(root, NamedTuple[], ReentrantLock(), Set{String}(), weight_ranges)
 
 function asset(c::Capture, bytes::AbstractVector{UInt8}, extension)
     name = bytes2hex(sha256(bytes)) * "." * extension
     relative = "store/" * name
+    if extension == "bin" && haskey(c.weight_ranges, name)
+        return (; file=relative, encoding=extension, range=c.weight_ranges[name])
+    end
     file = joinpath(c.root, relative)
     if isfile(file * ".gz")
         return (; file=relative * ".gz", encoding=extension, gzip=true)
@@ -100,7 +105,7 @@ has_gate(x::Union{Tuple,AbstractVector}, counted) = any(y -> has_gate(y, counted
 has_gate(x::AbstractDict, counted) =
     (haskey(x, "gate") && haskey(x, "counter") == counted) || any(y -> has_gate(y, counted), values(x))
 
-function save_capture(c, device, filename)
+function save_capture(c, device, filename; requirements=nothing)
     heap_index = findfirst(s -> s.name == "createHeaps", c.steps)
     heap_step = c.steps[heap_index]
     heap_count = length(heap_step.args[1])
@@ -115,7 +120,7 @@ function save_capture(c, device, filename)
     end
     c.steps[heap_index] = merge(heap_step, (; args=(heap_step.args..., sources)))
     open(joinpath(c.root, filename), "w") do io
-        JSON3.write(io, (; version=1, features=sort!(collect(c.features)), steps=c.steps))
+        JSON3.write(io, (; version=1, features=sort!(collect(c.features)), requirements, steps=c.steps))
     end
     return filename
 end

@@ -15,16 +15,34 @@ function executor() {
     return executorPromise;
 }
 
-async function loadAsset(path, signal) {
+async function loadAsset({ file, range }, signal) {
     signal.throwIfAborted();
-    const url = new URL(path, root);
+    const url = new URL(file, root);
     // Content-addressed files can remain cached across page deployments.
     cachePromise ??= globalThis.caches?.open(new URL("store/", root).href).catch(() => null);
     const cache = await cachePromise;
     const cached = await cache?.match(url).catch(() => null);
     if (cached) return cached;
+    if (range) {
+        const { url: source, start, size } = range;
+        const last = start + size - 1;
+        const response = await fetch(source, {
+            signal, cache: "no-store", headers: { Range: `bytes=${start}-${last}` },
+        });
+        if (response.status !== 206 || !response.headers.get("Content-Range")?.startsWith(`bytes ${start}-${last}/`)) {
+            await response.body?.cancel();
+            throw new Error(`Model weight download failed (HTTP ${response.status})`);
+        }
+        const bytes = await response.arrayBuffer();
+        const digest = await crypto.subtle.digest("SHA-256", bytes);
+        const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+        if (bytes.byteLength !== size || file !== `store/${hex}.bin`) throw new Error("Model weight checksum mismatch");
+        const asset = new Response(bytes);
+        if (cache) await cache.put(url, asset.clone()).catch(() => {});
+        return asset;
+    }
     const response = await fetch(url, { signal, cache: "force-cache" });
-    if (!response.ok) throw new Error(`${path} failed to load (HTTP ${response.status})`);
+    if (!response.ok) throw new Error(`${file} failed to load (HTTP ${response.status})`);
     if (cache) void cache.put(url, response.clone()).catch(() => {});
     return response;
 }
@@ -59,8 +77,8 @@ async function materialize(value, signal, bitmap, inputRect, onAsset) {
     if (value.file && value.encoding) {
         if (value.prompt) return value;
         if (value.input && bitmap) return imageBytes(bitmap, value.input, inputRect);
-        onAsset();
-        let response = await loadAsset(value.file, signal);
+        onAsset(value.range ? "weights" : "assets");
+        let response = await loadAsset(value, signal);
         if (value.gzip) response = new Response(response.body.pipeThrough(new DecompressionStream("gzip")));
         return value.encoding === "wgsl" || value.encoding === "json"
             ? response.text() : new Uint8Array(await response.arrayBuffer());
@@ -252,9 +270,9 @@ function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo, inputRect) {
         while (next < Math.min(steps.length, index + 8)) {
             const step = steps[next];
             if (methods.has(step.name)) {
-                const entry = { asset: false, ready: false };
-                entry.result = materialize(step.args, signal, bitmap, inputRect, () => {
-                    entry.asset = true;
+                const entry = { asset: null, ready: false };
+                entry.result = materialize(step.args, signal, bitmap, inputRect, kind => {
+                    if (entry.asset !== "weights") entry.asset = kind;
                 }).then(args => ({ args }), error => ({ error })).then(result => {
                     entry.ready = true;
                     return result;
@@ -264,7 +282,7 @@ function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo, inputRect) {
             next++;
         }
         const entry = pending.get(index);
-        if (entry.asset && !entry.ready) onDownload?.();
+        if (entry.asset && !entry.ready) onDownload?.(entry.asset);
         const { args, error } = await entry.result;
         if (index < repeatFrom || index >= repeatTo) pending.delete(index);
         if (error) throw error;
@@ -461,6 +479,7 @@ async function runText(card, config, prompt, steps, loadStep, execute, signal) {
     const output = card.querySelector("[data-text-output]");
     const decoder = new TextDecoder();
     const { tokenizer, ids } = prompt;
+    let position = 0;
     const stepToken = async (token, readResult) => {
         let bytes;
         for (let index = config.start; index < config.last; index++) {
@@ -468,14 +487,15 @@ async function runText(card, config, prompt, steps, loadStep, execute, signal) {
             const step = steps[index];
             if (!readResult && step.name === "readBuffer") continue;
             let args = await loadStep(index);
-            if (index === config.start) {
+            if (index === config.start || index === config.position) {
                 const [[upload], ...rest] = args;
                 const data = new Uint8Array(4);
-                new DataView(data.buffer).setInt32(0, token, true);
+                new DataView(data.buffer).setInt32(0, index === config.start ? token : position, true);
                 args = [[{ ...upload, data }], ...rest];
             }
             bytes = await execute(step, args) ?? bytes;
         }
+        position++;
         if (bytes) return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getInt32(0, true);
     };
     output.textContent = "";
@@ -535,7 +555,8 @@ async function runDemo(card, stopSignal, retry = false) {
         signal.throwIfAborted();
         const required = capture.features;
         showStatus(card, "Opening WebGPU…", true);
-        const info = await webgpu.open(undefined, features, 1, true);
+        const { requirements } = capture;
+        const info = await webgpu.open(undefined, features, 1, !requirements);
         id = info.id;
         unwatchDevice = webgpu.watchDeviceLoss(id, details => {
             const message = details.message ? ` ${details.message}` : "";
@@ -544,6 +565,17 @@ async function runDemo(card, stopSignal, retry = false) {
         signal.throwIfAborted();
         const missing = required.filter(feature => !info.features.includes(feature));
         if (missing.length) throw new Error(`GPU features required by this demo: ${missing.join(", ")}`);
+        const heaps = capture.steps.find(step => step.name === "createHeaps")?.args;
+        if (heaps && (heaps[1] > Math.min(info.limits.maxStorageBufferBindingSize, info.limits.maxBufferSize) ||
+            heaps[0].length + 1 > info.limits.maxStorageBuffersPerShaderStage)) {
+            throw new Error("This model requires larger WebGPU storage bindings than your adapter supports.");
+        }
+        if (Object.entries(requirements?.limits ?? {}).some(([name, value]) => info.limits[name] < value)) {
+            throw new Error("This model requires larger WebGPU compute workgroups than your adapter supports.");
+        }
+        if (requirements?.subgroup && info.subgroupSize !== requirements.subgroup) {
+            throw new Error(`This model requires ${requirements.subgroup}-lane WebGPU subgroups.`);
+        }
         const repeatTo = capture.steps.findIndex(step => step.name === "repeat");
         const cameraConfig = capture.steps.find(step => step.name === "camera")?.args;
         const repeatFrom = cameraConfig?.reset ?? textConfig?.start ?? capture.steps[repeatTo]?.args.start ?? 0;
@@ -553,7 +585,8 @@ async function runDemo(card, stopSignal, retry = false) {
         const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom,
             cameraConfig?.last ?? textConfig?.last ?? repeatTo, inputRect);
         const settingUp = cameraConfig ? "Setting up scene…" : "Setting up model…";
-        const downloading = () => showStatus(card, "Downloading shaders and data…", true);
+        const downloading = kind => showStatus(card, kind === "weights" ?
+            "Downloading model weights…" : "Downloading shaders and data…", true);
         showStatus(card, settingUp, true);
         let lastRead, lastSamples, camera, sampleOffset = 0;
         let hasFrame = false;
@@ -721,14 +754,21 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
     const upload = card.querySelector("input[type=file]");
     const textPrompt = card.querySelector("[data-text-prompt]");
     const scene = card.querySelector("[data-hikari-scene]");
+    const picker = scene ?? card.querySelector("[data-text-model]");
     const source = card.querySelector("[data-model-source]");
-    scene?.addEventListener("change", () => {
-        const option = scene.selectedOptions[0];
+    picker?.addEventListener("change", () => {
+        const option = picker.selectedOptions[0];
         card.dataset.manifest = option.value;
-        poster.src = option.dataset.poster;
-        poster.alt = option.textContent + " preview";
-        poster.hidden = false;
-        canvas.hidden = true;
+        if (scene) {
+            poster.src = option.dataset.poster;
+            poster.alt = option.textContent + " preview";
+            poster.hidden = false;
+            canvas.hidden = true;
+        } else {
+            const output = card.querySelector("[data-text-output]");
+            output.textContent = "";
+            output.hidden = true;
+        }
         card.querySelector("p[data-detail]").textContent = option.dataset.detail;
         card.querySelector("p[data-resources]").textContent = option.dataset.resources;
         source.href = option.dataset.source ?? "";
@@ -765,7 +805,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         toggle.dataset.running = String(value);
         toggle.textContent = value ? "Stop" : "Start";
         if (upload) upload.disabled = value;
-        if (scene) scene.disabled = value;
+        if (picker) picker.disabled = value;
         if (textPrompt) textPrompt.disabled = value;
     }
     toggle.addEventListener("click", () => {

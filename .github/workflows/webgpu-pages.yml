@@ -30,11 +30,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          asset=$(awk 'NR == 1 {print $2}' DemoApp/web/capture.sha256)
-          gh release download assets-v1 --repo "$GITHUB_REPOSITORY" --pattern "$asset"
+          mapfile -t assets < <(awk 'NF {print $2}' DemoApp/web/capture.sha256)
+          for asset in "${assets[@]}"; do
+            gh release download assets-v1 --repo "$GITHUB_REPOSITORY" --pattern "$asset"
+          done
           sha256sum --check DemoApp/web/capture.sha256
           mkdir "$RUNNER_TEMP/site"
-          tar -xzf "$asset" -C "$RUNNER_TEMP/site"
+          for asset in "${assets[@]}"; do
+            tar -xzf "$asset" -C "$RUNNER_TEMP/site"
+          done
       - name: Build the static Bonito page
         env:
           JULIA_PKG_PRECOMPILE_AUTO: '0'

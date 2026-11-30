@@ -18,11 +18,11 @@ four points to refine the mask. Turn on Exclude or Shift-click for a negative
 point. Undo removes the last point and Clear starts a fresh selection. All
 prompts reuse the current image embedding.
 
-The Qwen3.5 0.8B card runs the Mantle text decoder on the browser GPU. It
-accepts a single prompt, streams up to 128 generated tokens, and shares the
-Start/Stop lifecycle with the other demos. The browser export has a
-256-token context and uses Q4_K projections with a tied Q6_K embedding and
-output projection.
+The text generation card accepts one prompt and streams up to 128 generated
+tokens within a 256-token context. Qwen3.5 0.8B uses Q4_K projections and a tied
+Q6_K embedding and head. The optional Bonsai 2 27B export uses Prism's packed
+PTQ1 weights. The model picker shows the download and GPU memory requirements
+before Start.
 
 The Hikari scene picker includes the Blackhole film's Schwarzschild medium.
 The camera traces through a real GRMHD snapshot, including light bending and
@@ -75,6 +75,13 @@ safetensors index, `config.json`, `tokenizer.json`, and `LICENSE` from
 The build quantizes the weights on the native Mantle device and records the
 portable decode plan and browser assets.
 
+Pass `--bonsai` before the output directory to include Bonsai 2 27B. The
+exporter loads the checkpoint from BonsaiRunner's artifacts and exports the
+Mantle decode plan for the build adapter's subgroup width. The visitor's adapter
+must support the matching subgroup width, 512-invocation workgroups, and enough
+memory for the 7 GiB heap. The browser fetches checksum-verified byte ranges
+from Prism's pinned GGUF and can cache them for later runs.
+
 ## Live GLB uploads
 
 The live viewer accepts self-contained glTF 2.0 binary files up to 32 MiB. It
@@ -118,7 +125,8 @@ Start and reuses them through Cache Storage.
 
 The **WebGPU demo** workflow builds the Bonito page and deploys it through
 GitHub Actions on pushes to `sd/webgpu-pages` and `main` that change the demo.
-The workflow verifies and unpacks the GPU capture listed in `capture.sha256`.
+The workflow verifies and unpacks the GPU captures listed in `capture.sha256`
+in order. A model-only archive can extend an existing site capture.
 Git tracks the exporter and page source. The model data, WGSL, and command
 recordings are release assets.
 

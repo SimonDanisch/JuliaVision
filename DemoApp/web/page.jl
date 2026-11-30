@@ -37,8 +37,13 @@ const DEMO_CATALOG = (
     (; id="uvdoc", title="UVDoc", detail="Straighten a photo of a curved page.", image_input=true),
     (; id="sam2", title="SAM 2.1", detail="Use points to refine a mask around an object.", image_input=true),
 )
-const QWEN_DEMO = (; id="qwen", title="Qwen3.5 · 0.8B",
-    detail="Generate text on your GPU with the quantized Qwen3.5 model.", image_input=false)
+const TEXT_MODELS = (
+    (; id="qwen", title="Qwen3.5 · 0.8B", detail="Generate text with a compact Q4_K model.",
+        source="qwen-license.txt"),
+    (; id="bonsai", title="Bonsai 2 · 27B",
+        detail="Generate text with Prism’s packed ternary model. Requires a high-memory WebGPU adapter.",
+        source="https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf/blob/839bd57023c1558945afea70a74fa83c054f35f9/LICENSE"),
+)
 
 function scene_option(scene, title; source="")
     return D.option(title; value=scene.manifest, Symbol("data-poster") => scene.poster,
@@ -47,7 +52,7 @@ function scene_option(scene, title; source="")
 end
 
 function card(demo)
-    text = demo.id == "qwen"
+    text = !isempty(demo.models)
     upload = demo.image_input ? D.label("Your image", D.input(; type="file", accept="image/*"), class="upload") : nothing
     camera = demo.id == "hikari"
     reset = camera ? D.button("Reset camera"; type="button", disabled=true, Symbol("data-camera-reset") => "") : nothing
@@ -55,8 +60,11 @@ function card(demo)
         scene_option(demo, "Studio logo"),
         (scene_option(s, s.title; s.source) for s in demo.scenes)...;
         Symbol("data-hikari-scene") => ""); class="scene-picker")
+    models = text ? D.label("Model ", D.select(
+        (scene_option(model, model.title; model.source) for model in demo.models)...;
+        Symbol("data-text-model") => ""); class="model-picker") : nothing
     source = if text
-        D.a("Model license"; href="qwen-license.txt", Symbol("data-model-source") => "")
+        D.a("Model license"; href=first(demo.models).source, Symbol("data-model-source") => "")
     elseif !isempty(demo.scenes)
         D.a("Scene source"; hidden=true, Symbol("data-model-source") => "")
     end
@@ -87,7 +95,7 @@ function card(demo)
         D.p(demo.resources; class="resources", Symbol("data-resources") => ""),
         D.div(D.button("Start"; type="button", Symbol("data-toggle") => "",
                        Symbol("data-running") => "false"),
-              reset, scenes, source, upload, compare, choices; class="controls"),
+              reset, scenes, models, source, upload, compare, choices; class="controls"),
         prompts,
         camera ? D.p("Drag to orbit · Right-drag or Shift-drag to pan · Scroll or pinch to zoom"; class="camera-help") : nothing,
         D.div(D.span(; class="spinner", hidden=true, Symbol("aria-hidden") => "true"),
@@ -133,7 +141,7 @@ function resource_summary(root, manifest, steps)
     lines = 0
     for (file, asset) in assets
         path = joinpath(root, file)
-        download += filesize(path)
+        download += haskey(asset, :range) ? Int(asset.range.size) : filesize(path)
         asset.encoding == "wgsl" || continue
         lines += if get(asset, :gzip, false)
             open(path) do io
@@ -145,17 +153,23 @@ function resource_summary(root, manifest, steps)
     end
     heap = sum(length(step.args[1]) * Int(step.args[2]) for step in steps if step.name == "createHeaps"; init=0)
     mib = 1 << 20
-    size = download < mib ? "$(ceil(Int, download / 1024)) KiB" : "$(round(Int, download / mib)) MiB"
+    size = if download >= 1024mib
+        "$(round(download / 1e9; digits=2)) GB"
+    elseif download >= mib
+        "$(round(Int, download / mib)) MiB"
+    else
+        "$(ceil(Int, download / 1024)) KiB"
+    end
     shader_lines = lines < 1000 ? string(lines) : "$(round(Int, lines / 1000))k"
     return "≈ $size first-run download · $shader_lines WGSL lines · $(round(Int, heap / mib)) MiB GPU heap"
 end
 
-function capture_files(root, id)
+function capture_files(root, id; text=false)
     poster, manifest = id * ".png", id * ".json"
-    for file in (id == "qwen" ? (manifest, "qwen-license.txt") : (poster, manifest))
+    for file in (id == "qwen" ? (manifest, "qwen-license.txt") : text ? (manifest,) : (poster, manifest))
         isfile(joinpath(root, file)) || error("Missing WebGPU capture file: $file")
     end
-    preview = id == "qwen" ? nothing : "$poster?v=" * first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
+    preview = text ? "" : "$poster?v=" * first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
     capture = JSON3.read(read(joinpath(root, manifest)))
     if id == "hikari" || startswith(id, "hikari-")
         for step in capture.steps
@@ -170,7 +184,8 @@ end
 
 function export_page(output; selected=nothing)
     root = abspath(output)
-    catalog = isfile(joinpath(root, "qwen.json")) ? (DEMO_CATALOG..., QWEN_DEMO) : DEMO_CATALOG
+    models = filter(model -> isfile(joinpath(root, model.id * ".json")), TEXT_MODELS)
+    catalog = (DEMO_CATALOG..., models...)
     selected === nothing && (selected = map(d -> d.id, catalog))
     isempty(selected) && throw(ArgumentError("Select at least one demo"))
     all(id -> any(d -> d.id == id, catalog), selected) ||
@@ -178,16 +193,25 @@ function export_page(output; selected=nothing)
     executor_file = joinpath(root, "mantle-executor.js")
     isfile(executor_file) || error("Missing Mantle WebGPU executor")
     isdir(joinpath(root, "store")) || error("Missing WebGPU capture store")
-    demos = map(filter(d -> d.id in selected, catalog)) do demo
+    demos = NamedTuple[]
+    for demo in DEMO_CATALOG
+        demo.id in selected || continue
         scenes = if demo.id == "hikari"
             [merge(s, capture_files(root, s.id)) for s in HIKARI_SCENES
              if isfile(joinpath(root, s.id * ".json"))]
         else
             ()
         end
-        return (; demo..., capture_files(root, demo.id)..., scenes)
+        push!(demos, (; demo..., capture_files(root, demo.id)..., scenes, models=()))
     end
-    features = sort!(unique!([feature for demo in demos for asset in (demo, demo.scenes...)
+    text_models = [merge(model, capture_files(root, model.id; text=true))
+                   for model in models if model.id in selected]
+    if !isempty(text_models)
+        text = first(text_models)
+        push!(demos, merge(text, (; id="qwen", title="Text generation", image_input=false,
+            scenes=(), models=text_models)))
+    end
+    features = sort!(unique!([feature for demo in demos for asset in (demo, demo.scenes..., demo.models...)
                              for feature in asset.features]))
     Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features);
         asset_server=Bonito.AssetFolder(root, root))

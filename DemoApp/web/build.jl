@@ -33,7 +33,7 @@ end
 function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothing,
                blackhole_film=nothing, blackhole_snapshot=nothing,
                breeze_volume=nothing, maelstrom_frame=nothing, maelstrom_mesher=nothing,
-               qwen_checkpoint=nothing)
+               qwen_checkpoint=nothing, bonsai=false)
     root = abspath(output)
     specs = DEMOS
     if sam2_export !== nothing
@@ -42,9 +42,10 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
     end
     available = map(d -> d.id, specs)
     qwen_checkpoint === nothing || (available = (available..., "qwen"))
+    bonsai && (available = (available..., "bonsai"))
     selected === nothing && (selected = available)
     all(in(available), selected) ||
-        throw(ArgumentError("Unknown demo name. SAM 2 requires --sam2-export and Qwen requires --qwen-checkpoint."))
+        throw(ArgumentError("Unknown demo name. Use --sam2-export for SAM 2, --qwen-checkpoint for Qwen or --bonsai for Bonsai."))
     isempty(selected) && error("Select at least one demo")
     (blackhole_film === nothing) == (blackhole_snapshot === nothing) ||
         throw(ArgumentError("Supply both --blackhole-film and --blackhole-snapshot"))
@@ -74,8 +75,12 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
         Base.invokelatest(capture_demo, root, demo)
     end
     if "qwen" in selected
-        isdefined(@__MODULE__, :capture_qwen) || include("qwen_demo.jl")
+        isdefined(@__MODULE__, :capture_qwen) || include(joinpath(@__DIR__, "qwen_demo.jl"))
         Base.invokelatest(capture_qwen, root, abspath(qwen_checkpoint))
+    end
+    if "bonsai" in selected
+        isdefined(@__MODULE__, :export_bonsai) || include(joinpath(@__DIR__, "bonsai_demo.jl"))
+        Base.invokelatest(export_bonsai, root)
     end
     return export_page(root; selected)
 end
@@ -89,8 +94,13 @@ function main(args)
     maelstrom_frame = nothing
     maelstrom_mesher = nothing
     qwen_checkpoint = nothing
+    bonsai = false
     while !isempty(args) && startswith(first(args), "--")
         flag = popfirst!(args)
+        if flag == "--bonsai"
+            bonsai = true
+            continue
+        end
         isempty(args) && error("Missing directory for $flag")
         if flag == "--sam2-export"
             sam2_export = popfirst!(args)
@@ -116,7 +126,7 @@ function main(args)
     output = popfirst!(args)
     build(output; selected=isempty(args) ? nothing : args, sam2_export, gltf_scenes,
           blackhole_film, blackhole_snapshot, breeze_volume, maelstrom_frame, maelstrom_mesher,
-          qwen_checkpoint)
+          qwen_checkpoint, bonsai)
 end
 
 end
