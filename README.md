@@ -5,6 +5,13 @@ on [Mantle](https://github.com/SimonDanisch/Mantle.jl). It includes image filter
 meshing, a graph runtime for models exported from PyTorch, and model runners for
 images, video, speech, text, and 3D.
 
+> [!TIP]
+> **[Try the live WebGPU demos](https://simondanisch.github.io/MantleToolbox.jl/)**
+>
+> Path trace interactive scenes with Hikari, segment an image with SAM 2.1, or
+> generate text with Qwen3.5 and Bonsai 2 27B. The demos run on your GPU in a
+> WebGPU browser.
+
 Every picture below was made by these packages on one Radeon 8060S, and the inputs
 too: Qwen-Image drew them, and the other models took it from there.
 
