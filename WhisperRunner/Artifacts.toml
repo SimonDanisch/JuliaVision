@@ -4,7 +4,7 @@ lazy = true
 
     [[whisper.download]]
     sha256 = "c20c8d1ae5e9b1b8f28558f982cdf777cf188891d970ec4ee8ee3e00564017b2"
-    url = "https://github.com/SimonDanisch/JuliaVision/releases/download/assets-v1/whisper.tar.gz"
+    url = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/assets-v1/whisper.tar.gz"
 
 [whisper-decoder]
 git-tree-sha1 = "9a4f6b55bb66727c5c5cd8ffe90929bde9ae9fc6"
@@ -12,7 +12,7 @@ lazy = true
 
     [[whisper-decoder.download]]
     sha256 = "364f207b415eee2d3e47fa7a255cbaf82f1d0cb199e0e94e760fbceb698c8526"
-    url = "https://github.com/SimonDanisch/JuliaVision/releases/download/assets-v1/whisper-decoder.tar.gz"
+    url = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/assets-v1/whisper-decoder.tar.gz"
 
 [whisper-fp32]
 git-tree-sha1 = "9a911ada689d71c4b57a1ce0af18047255bf2da9"
@@ -20,4 +20,4 @@ lazy = true
 
     [[whisper-fp32.download]]
     sha256 = "502c6e376dc646a2bac319daced36f1ca5f8f98a54707453e164aef75fad916f"
-    url = "https://github.com/SimonDanisch/JuliaVision/releases/download/assets-v1/whisper-fp32.tar.gz"
+    url = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/assets-v1/whisper-fp32.tar.gz"

@@ -74,12 +74,12 @@ projection depended on the restricted draft head and is not a shipped result.
 * OIDN's older quality suite initially lacked generated reference fixtures.
   Remote commit `d99a87c` subsequently adds independent checked-in fixtures;
   the updated suite was not rerun during this documentation closeout.
-* The Science4Makie JuliaVision checkout was last observed on the old Horizon
+* The Science4Makie MantleToolbox checkout was last observed on the old Horizon
   loader. It still needs updating before artifact-backed loading works there.
 
 ## Reproduction and retained evidence
 
-The working changes are on JuliaVision `sd/mantle-dev`:
+The working changes are on MantleToolbox `sd/mantle-dev`:
 
 * `2a922d7`: semantic graphs, GDN chunk kernel, K-quant staging.
 * `696c558`: small_llm harness, long-context paths, MTP and fixtures.
@@ -113,7 +113,7 @@ files were deleted during this closeout.
 
 ### Archived experimental outputs
 
-[Download the October 2026 result archive](https://github.com/SimonDanisch/JuliaVision/releases/tag/small-llm-research-2026-10-31).
+[Download the October 2026 result archive](https://github.com/SimonDanisch/MantleToolbox.jl/releases/tag/small-llm-research-2026-10-31).
 It contains 2,522 previously untracked experimental outputs (20,560,673 bytes
 before compression), plus a manifest recording every path, size, SHA-256 and
 code revision `d37f0000ab9496cfa6a4d3cd95fbaa140df025ae`. Failed and partial

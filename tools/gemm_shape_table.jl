@@ -39,7 +39,7 @@
 # 56.42/1.42 = 39.7 ms is 40.4 TF/s, which is this table. So addmm is 1.40x
 # behind PyTorch's 54.1, not the 1.90x the ratio column shows.
 #
-#     julia --project=. dev/JuliaVision/tools/gemm_shape_table.jl
+#     julia --project=. dev/MantleToolbox.jl/tools/gemm_shape_table.jl
 ENV["DISPLAY"] = get(ENV, "DISPLAY", ":99")
 include(joinpath(@__DIR__, "gemm_lab.jl"))
 

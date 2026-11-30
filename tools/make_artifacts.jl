@@ -41,14 +41,15 @@ using Pkg.Artifacts, Printf, SHA, Downloads
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 # Where the packages live, which depends on how `tools/` was reached. Symlinked
 # into a parent repo (the VideoEdit layout) `ROOT` is that parent and the
-# monorepo sits under `dev/JuliaVision`; run from inside a plain JuliaVision
+# monorepo sits under `dev/MantleToolbox.jl`; run from inside a plain MantleToolbox
 # checkout, `ROOT` *is* the monorepo. Asking which one has the packages beats
 # hardcoding either — the wrong guess fails inside `bind_artifact!` with a
 # tempname error naming a path nobody wrote.
-const JV = let nested = joinpath(ROOT, "dev", "JuliaVision")
-    isdir(joinpath(nested, "DNNKernels")) ? nested :
-    isdir(joinpath(ROOT, "DNNKernels"))   ? ROOT   :
-    error("cannot find the JuliaVision packages from $ROOT")
+const JV = let candidates = (joinpath(ROOT, "dev", "MantleToolbox.jl"),
+                            joinpath(ROOT, "dev", "JuliaVision"), ROOT)
+    index = findfirst(path -> isdir(joinpath(path, "DNNKernels")), candidates)
+    isnothing(index) && error("cannot find the MantleToolbox packages from $ROOT")
+    candidates[index]
 end
 
 # artifact name => (package that binds it, the export directory under gen/graphs)
@@ -656,7 +657,7 @@ function packrefs(name::AbstractString, tag::AbstractString)
 end
 
 repo_url(tag, name) =
-    "https://github.com/SimonDanisch/JuliaVision/releases/download/$tag/$name.tar.gz"
+    "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/$tag/$name.tar.gz"
 
 function pack(name::AbstractString, tag::AbstractString)
     pkg, dirname_ = MODELS[name]
@@ -737,7 +738,7 @@ function makeartifacts(names::AbstractVector{<:AbstractString}; tag::AbstractStr
         gh release upload $tag \\
     """ * join(["        gen/artifacts/$(m.name).tar.gz" for m in made], " \\\n") * """
      \\
-            --repo SimonDanisch/JuliaVision --clobber
+            --repo SimonDanisch/MantleToolbox.jl --clobber
 
     Until then the binding is local: `assetdir()` resolves to the tree just created,
     because that is what `create_artifact` put in the store. Uploading is how it

@@ -102,7 +102,7 @@ function refsdir()
     h = artifact_hash("matanyone-refs", toml)
     h === nothing && error("""
         the `matanyone-refs` artifact is not bound in $toml. The layer-by-layer
-        PyTorch parity test needs it, a packaging error (see JuliaVision's tools/README.md).""")
+        PyTorch parity test needs it, a packaging error (see MantleToolbox's tools/README.md).""")
     artifact_exists(h) || error("""
         `matanyone-refs` is bound but not installed, and its download failed.
         Check that the URL in $toml resolves.""")
@@ -126,7 +126,7 @@ function weightpath()
     p = joinpath(artifactdir(), "weights.safetensors")
     isfile(p) || error("""
         no weights.safetensors in the `matanyone` artifact ($(artifactdir())),
-        a packaging error (see JuliaVision's tools/README.md).""")
+        a packaging error (see MantleToolbox's tools/README.md).""")
     return p
 end
 
@@ -430,7 +430,7 @@ function matanyonepropagator(;
         # it; it is also what makes a single-frame call (the live preview while
         # marking) return a matte rather than the seed.
         warmup::Int = 10)
-    ready() || error("MatAnyone: the `matanyone` artifact has no exported graphs, a packaging error (see JuliaVision's tools/README.md).")
+    ready() || error("MatAnyone: the `matanyone` artifact has no exported graphs, a packaging error (see MantleToolbox's tools/README.md).")
     # Built on FIRST USE, not here — same reason as the backend above, and the
     # model holds device arrays that belong to whichever context built it.
     built = Ref{Any}(nothing)

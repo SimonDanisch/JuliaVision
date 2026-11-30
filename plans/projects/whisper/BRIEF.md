@@ -1,6 +1,6 @@
 # whisper
 
-**Machine** Desktop (RTX 4000 Ada — export needs CUDA) · **Repo** `dev/JuliaVision` @ `sd/whisper`
+**Machine** Desktop (RTX 4000 Ada — export needs CUDA) · **Repo** `dev/MantleToolbox.jl` @ `sd/whisper`
 **Read first** `plans/models-to-port.md`, the Whisper section, then `plans/GUARDRAILS.md`.
 
 The keystone of the model work, and the reason it runs alongside the refactor

@@ -10,7 +10,7 @@ that, so this is the test a regression to one would fail.
 Host-only, on the CPU backend: nothing here is about what a kernel computes.
 
 Run standalone:
-    julia --project=. dev/JuliaVision/DNNKernels/test/test_diagnostics.jl
+    julia --project=. dev/MantleToolbox.jl/DNNKernels/test/test_diagnostics.jl
 """
 
 using Test

@@ -32,7 +32,7 @@ DEV = ROOT / "dev"
 @dataclass
 class Model:
     name: str                      # registry key, and the gen/ subdirectory
-    package: str                   # the Julia runner package in dev/JuliaVision
+    package: str                   # the Julia runner package in dev/MantleToolbox
     uuid: str
     title: str                     # what a human calls it
     feature: str                   # the editor feature it provides — one each
@@ -201,7 +201,7 @@ MODELS = [
         #
         # It still needs mirroring before it can be an artifact: `Pkg` speaks HTTP
         # and nothing else. The README states the model links carry the same MIT
-        # licence as the code, so re-hosting `train_log/` on the JuliaVision assets
+        # licence as the code, so re-hosting `train_log/` on the MantleToolbox assets
         # release is permitted and is what turns this into a normal download.
         gdrive="1gViYvvQrtETBgU1w8axZSsr7YUuw31uy",
         files=[(None, "rife-4.26.zip")],

@@ -17,7 +17,7 @@ import numpy as np, torch
 # After `import torch`, exactly as benchmark/torch_models.py does it: the ROCm
 # interpreter has torch and little else, and the project .venv that supplies
 # safetensors/diffusers also contains a CUDA torch that must not shadow it.
-for _p in filter(None, os.environ.get("JULIAVISION_TORCH_EXTRA_SITE", "").split(os.pathsep)):
+for _p in filter(None, os.environ.get("MANTLETOOLBOX_TORCH_EXTRA_SITE", os.environ.get("JULIAVISION_TORCH_EXTRA_SITE", "")).split(os.pathsep)):
     if _p not in sys.path:
         sys.path.append(_p)
 

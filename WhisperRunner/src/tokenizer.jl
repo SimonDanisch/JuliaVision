@@ -105,7 +105,7 @@ function tokenizer()
     dir = decoderdir()
     path = joinpath(dir, "tokenizer.json")
     isfile(path) || throw(ArgumentError(
-        "Whisper: tokenizer.json ($path) is missing from the `whisper-decoder` artifact, a packaging error (see JuliaVision's tools/README.md)."))
+        "Whisper: tokenizer.json ($path) is missing from the `whisper-decoder` artifact, a packaging error (see MantleToolbox's tools/README.md)."))
     t = JSON3.read(read(path, String))
     model = t["model"]
 

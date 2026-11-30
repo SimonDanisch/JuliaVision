@@ -27,10 +27,10 @@ existing one, so it does not collide with the refactor.
 | project | machine | repo / branch | phase | state |
 |---|---|---|---|---|
 | `lava-core` | Desktop | `Lava.jl` @ `sd/nvidia` | 1 → 2 → 3 | phases 1–2 done; phase 3 (section D) **not started** |
-| `kernels-refactor` | Desktop | `JuliaVision` @ `sd/kernels-refactor` | 2 | steps 1–8 done; **step 9 in progress** (moving the model drivers out) |
-| `whisper` | Desktop | `JuliaVision` @ `sd/whisper` | 4 (runs early) | encoder **runs and matches** (`fa76347`), `WhisperRunner` packaged; decoder not started |
+| `kernels-refactor` | Desktop | `MantleToolbox` @ `sd/kernels-refactor` | 2 | steps 1–8 done; **step 9 in progress** (moving the model drivers out) |
+| `whisper` | Desktop | `MantleToolbox` @ `sd/whisper` | 4 (runs early) | encoder **runs and matches** (`fa76347`), `WhisperRunner` packaged; decoder not started |
 | `portability` | AMD laptop | both @ `sd/portability` | 1 → 3 | **phases 1–3 done.** Capability dump; 3 hard crashes fixed; the `OpBitcast` family closed (store path has a reproducer, load path is unreachable and recorded as such); `Extruded` does NOT reproduce on RDNA 3.5; coopmat 32-lane pin confirmed; SAM 2 runs at 294 ms; **bank-conflict sweep settled NEGATIVE** — 22–32% in the microbenchmark, nothing on the model, so the defaults stand. Read its report before touching `Device`, any subgroup width, or `flashepad`/`flashrpad` |
-| `small-models` | 3070 laptop | `JuliaVision` @ `sd/small-models` | 4 | **done.** Three models export, run and match; LUT meets budget, RIFE and Depth Anything miss by ~30x / ~15x with measured reasons; artifacts refactor landed |
+| `small-models` | 3070 laptop | `MantleToolbox` @ `sd/small-models` | 4 | **done.** Three models export, run and match; LUT meets budget, RIFE and Depth Anything miss by ~30x / ~15x with measured reasons; artifacts refactor landed |
 
 The three desktop projects were all killed mid-flight on 2026-08-02 and recovered
 by hand; see the *Process* section of each report, and `GUARDRAILS.md` §9, which

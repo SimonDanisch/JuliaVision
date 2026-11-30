@@ -1,7 +1,7 @@
 # portability
 
 **Machine** AMD laptop (Ryzen AI MAX, Radeon 8060S, RDNA 3.5, 32 GB unified)
-**Repos** `dev/Lava` and `dev/JuliaVision` @ `sd/portability`
+**Repos** `dev/Lava` and `dev/MantleToolbox.jl` @ `sd/portability`
 **Read first** `plans/GUARDRAILS.md`, then `kernel-library-review.md` finding 8.
 
 This machine is the only one that can run the KHR-only path, a subgroup of 64,
@@ -21,7 +21,7 @@ So: **measure now, do not wait.** But because the two desktop projects are
 rewriting the same files:
 
 - **Pin your baseline.** Record the exact commits you tested (`git -C dev/Lava
-  rev-parse HEAD` and the same for JuliaVision) at the top of your report. A
+  rev-parse HEAD` and the same for MantleToolbox) at the top of your report. A
   finding without a commit is unactionable once the refactor lands.
 - **Do not fix library source.** Test-level fixes are fine — a test that
   hardcodes 32 where it should ask `subgroup_size()`, a skip condition that is

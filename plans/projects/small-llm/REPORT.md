@@ -14,7 +14,7 @@ The following development branches were fetched on 24 October:
 
 | Component | Commit | Working location |
 | --- | --- | --- |
-| JuliaVision | `823ba9da4150537ce4a4a8a045d75ce64ca42ab4` | `dev/JuliaVision`, fast-forwarded on `sd/mantle-dev` |
+| MantleToolbox | `823ba9da4150537ce4a4a8a045d75ce64ca42ab4` | `dev/MantleToolbox.jl`, fast-forwarded on `sd/mantle-dev` |
 | Mantle | `be46b479694c1fd6fc8234160db9eeabad98110b` | `dev/Mantle`, fast-forwarded on `sd/lava-refactor` |
 | Lava | `4efa0527093ead226866869361c5c30037f311f7` | `dev/Lava`, fast-forwarded on `sd/lava-refactor` |
 | KernelAbstractions | `79ac658` | `dev/KernelAbstractions`, fast-forwarded on `sd/lava-refactor` |

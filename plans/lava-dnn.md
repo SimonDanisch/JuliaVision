@@ -1,6 +1,6 @@
 # MatAnyone2 on Lava.jl
 
-> Paths in this file — `dev/Lava`, `dev/JuliaVision`, `tools/`, `gen/` — are relative to the
+> Paths in this file — `dev/Lava`, `dev/MantleToolbox.jl`, `tools/`, `gen/` — are relative to the
 > **workspace root**: the untracked scratch directory that contains `dev/`. This file used to
 > live there; it moved into the repo so all three machines share one copy.
 
@@ -94,7 +94,7 @@ against PyTorch, then replace the model's dynamic padding with a static wrapper
 ### Wan 2.2: the whole pipeline, on the GPU
 
 Encoder -> sampler -> VAE decode runs end to end on `LavaBackend`.
-`tools/wan_generate.jl` drives it; `dev/JuliaVision/DNNKernels/src/wan.jl` holds
+`tools/wan_generate.jl` drives it; `dev/MantleToolbox.jl/DNNKernels/src/wan.jl` holds
 the sampler.
 
 | stage | time (warm, RTX 4000 Ada) |

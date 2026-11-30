@@ -324,6 +324,6 @@ when the machine does 212.
 
 End to end. A generation is 234.6 s in this tree and there is no comparable
 number for the same checkpoint: the Comfy-Org int8 weights are local
-(`~/.cache/JuliaVision/Qwen-Image-2.1-Comfy-Org`, 14 GB) but running them needs
+(`~/.cache/MantleToolbox.jl/Qwen-Image-2.1-Comfy-Org`, 14 GB) but running them needs
 ComfyUI, and the diffusers path needs the bf16 model that is not. The component
 table above is what exists.

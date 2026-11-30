@@ -1,9 +1,9 @@
-# JuliaVision
+# MantleToolbox.jl
 
-JuliaVision runs neural networks and image processing on GPUs through
-[Mantle](https://github.com/SimonDanisch/Mantle.jl). It includes a graph runtime
-for models exported from PyTorch, GPU image kernels, and runner packages that
-load model artifacts and expose task-specific APIs.
+MantleToolbox collects GPU algorithms, kernels, and model runners for Julia, built
+on [Mantle](https://github.com/SimonDanisch/Mantle.jl). It includes image filtering,
+meshing, a graph runtime for models exported from PyTorch, and model runners for
+images, video, speech, text, and 3D.
 
 Every picture below was made by these packages on one Radeon 8060S, and the inputs
 too: Qwen-Image drew them, and the other models took it from there.
@@ -70,7 +70,7 @@ from Qwen-Image 2.1, whose licence is for non-commercial research use.
 
 ## Getting started
 
-From the JuliaVision checkout, start Julia with `julia --project=.` and run
+From the MantleToolbox checkout, start Julia with `julia --project=.` and run
 `import Pkg; Pkg.instantiate()`. The project resolves the GPU stack and the
 runner packages together.
 

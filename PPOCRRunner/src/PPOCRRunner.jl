@@ -308,7 +308,7 @@ recogniser width, and record the box search against the detector's output.
 """
 function ppocr(; backend = Mantle.defaultbackend())
     ready() || throw(ArgumentError(
-        "PP-OCRv6: the `ppocrv6_det`, `ppocrv6_rec` or `ppocr_docori` artifact is incomplete, a packaging error (see JuliaVision's tools/README.md)."))
+        "PP-OCRv6: the `ppocrv6_det`, `ppocrv6_rec` or `ppocr_docori` artifact is incomplete, a packaging error (see MantleToolbox's tools/README.md)."))
     det = Model(Dict("ppocrv6_det" => loadgraph(joinpath(detdir(), "ppocrv6_det.json"))),
                 readsafetensors(joinpath(detdir(), "weights.safetensors")); backend)
     rec = Model(Dict("ppocrv6_rec" => loadgraph(joinpath(recdir(), "ppocrv6_rec.json"))),

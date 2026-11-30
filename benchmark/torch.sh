@@ -8,10 +8,10 @@
 # anything. The ROCm wheel lives in a separate interpreter, and this script is
 # the only place its location is written down.
 #
-#   JULIAVISION_TORCH_PYTHON      the interpreter to use
+#   MANTLETOOLBOX_TORCH_PYTHON      the interpreter to use
 #                                 (default: ../tmp/baseline/.venv/bin/python)
-#   JULIAVISION_TORCH_PRELOAD     LD_PRELOAD for it (default: the system ROCm pair)
-#   JULIAVISION_TORCH_EXTRA_SITE  site-packages to APPEND to sys.path
+#   MANTLETOOLBOX_TORCH_PRELOAD     LD_PRELOAD for it (default: the system ROCm pair)
+#   MANTLETOOLBOX_TORCH_EXTRA_SITE  site-packages to APPEND to sys.path
 #                                 (default: the project .venv's)
 #
 # The ROCm interpreter has torch and little else, while the model setups need
@@ -28,12 +28,13 @@
 #
 # The default interpreter is under `tmp/`, which is scratch and is not backed up.
 # If it is gone, recreate it — `benchmark/README.md` has the commands — or point
-# `JULIAVISION_TORCH_PYTHON` at one you already have.
+# `MANTLETOOLBOX_TORCH_PYTHON` at one you already have.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-py="${JULIAVISION_TORCH_PYTHON:-$here/../tmp/baseline/.venv/bin/python}"
-preload="${JULIAVISION_TORCH_PRELOAD:-/usr/lib/x86_64-linux-gnu/libhsa-runtime64.so.1:/usr/lib/x86_64-linux-gnu/libamdhip64.so.7}"
+py="${MANTLETOOLBOX_TORCH_PYTHON:-${JULIAVISION_TORCH_PYTHON:-$here/../tmp/baseline/.venv/bin/python}}"
+default_preload="/usr/lib/x86_64-linux-gnu/libhsa-runtime64.so.1:/usr/lib/x86_64-linux-gnu/libamdhip64.so.7"
+preload="${MANTLETOOLBOX_TORCH_PRELOAD:-${JULIAVISION_TORCH_PRELOAD:-$default_preload}}"
 
 if [[ ! -x "$py" ]]; then
     cat >&2 <<EOF
@@ -42,13 +43,13 @@ benchmark/torch.sh: no interpreter at
 
 That is the ROCm PyTorch the timing side needs, and it is not the project's own
 .venv (which is a CUDA build and sees no device here). Either recreate it — see
-benchmark/README.md — or set JULIAVISION_TORCH_PYTHON to one that has a
+benchmark/README.md — or set MANTLETOOLBOX_TORCH_PYTHON to one that has a
 GPU-visible torch.
 EOF
     exit 1
 fi
 
 default_site="$($here/../.venv/bin/python -c 'import site; print(site.getsitepackages()[0])' 2>/dev/null || true)"
-export JULIAVISION_TORCH_EXTRA_SITE="${JULIAVISION_TORCH_EXTRA_SITE-$default_site}"
+export MANTLETOOLBOX_TORCH_EXTRA_SITE="${MANTLETOOLBOX_TORCH_EXTRA_SITE-${JULIAVISION_TORCH_EXTRA_SITE-$default_site}}"
 export LD_PRELOAD="$preload"
 exec "$py" "$@"

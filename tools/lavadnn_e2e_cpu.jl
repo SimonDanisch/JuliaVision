@@ -2,7 +2,7 @@ import MatAnyoneRunner
 """
 End-to-end driver check on the CPU backend, against PyTorch's own alpha.
 
-`dev/JuliaVision/DNNKernels/test/runtests.jl` calls `verifygraph` on the graph
+`dev/MantleToolbox.jl/DNNKernels/test/runtests.jl` calls `verifygraph` on the graph
 JSON directly, so it never constructs a `Model` — which means it does not
 exercise `foldbatchnorm`, `foldrelu`, `hoistcasts` or `dropdead` at all. Those
 rewrite the graph before it ever runs, and a fault in one of them is invisible

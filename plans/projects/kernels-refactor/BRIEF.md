@@ -1,6 +1,6 @@
 # kernels-refactor
 
-**Machine** Desktop (RTX 4000 Ada) · **Repo** `dev/JuliaVision` @ `sd/kernels-refactor`
+**Machine** Desktop (RTX 4000 Ada) · **Repo** `dev/MantleToolbox.jl` @ `sd/kernels-refactor`
 **Read first** `plans/kernel-library-review.md` in full, then `plans/GUARDRAILS.md`.
 
 Steps 2–7 of the review's own suggested order, as **one branch** — the review says

@@ -1,7 +1,7 @@
 """
 SAM 2's decode as a baked Mantle plan, reused per click.
 
-    julia --project=. dev/JuliaVision/SAM2Runner/test/runtests.jl
+    julia --project=. dev/MantleToolbox.jl/SAM2Runner/test/runtests.jl
 
 The decoder's work is identical on every click but its *inputs* are not, so this
 is only correct if the plan reads the new bytes out of buffers whose addresses
