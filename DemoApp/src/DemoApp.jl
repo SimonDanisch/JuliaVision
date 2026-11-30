@@ -1,7 +1,7 @@
 """
     DemoApp
 
-A model picker for the JuliaVision runners: choose a model, get a GUI for it.
+A model picker for the MantleToolbox runners: choose a model, get a GUI for it.
 
     using DemoApp
     server = DemoApp.serve()            # http://127.0.0.1:8080
@@ -742,7 +742,7 @@ function playground()
         for m in MODELS; s = first(status(m)); counts[s] = get(counts, s, 0) + 1; end
         tally = join(["$v $(lowercase(first(STATE_PILL[k])))" for (k, v) in sort(collect(counts), by = first)], " · ")
         header = DOM.div(
-            DOM.div("JuliaVision"; style = "font:600 12px/1 ui-monospace,monospace;letter-spacing:2px;color:$ACCENT"),
+            DOM.div("MantleToolbox"; style = "font:600 12px/1 ui-monospace,monospace;letter-spacing:2px;color:$ACCENT"),
             DOM.h1("$(length(MODELS)) models, one stack";
                    style = "font:700 28px/1.2 system-ui;color:$INK;margin:8px 0 6px"),
             DOM.div(tally; style = "font-size:13px;color:$MUTED"), style = "margin-bottom:22px")

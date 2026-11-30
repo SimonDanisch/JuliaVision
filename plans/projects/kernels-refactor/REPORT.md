@@ -11,7 +11,7 @@ comparisons only from the desktop (`plans/GUARDRAILS.md` §6).
 
 ## 2026-08-02 — steps 1 and 2 of 6
 
-Desktop, RTX 4000 Ada. `dev/JuliaVision` @ `sd/kernels-refactor`, commits
+Desktop, RTX 4000 Ada. `dev/MantleToolbox.jl` @ `sd/kernels-refactor`, commits
 `07a8211` and `0bce6b8`. Session killed after step 2 (see *Process*); this is
 what landed, reconstructed from the commits.
 

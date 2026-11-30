@@ -12,7 +12,7 @@
 # wrong results in this repo (see the gpu_av_shaders note).
 cd /sim/Programmieren/VideoEdit
 for t in DNNKernels WhisperRunner KokoroRunner SAM2Runner MatAnyoneRunner; do
-  f="dev/JuliaVision/$t/test/runtests.jl"
+  f="dev/MantleToolbox.jl/$t/test/runtests.jl"
   if [ ! -f "$f" ]; then echo "=================== $t: no runtests.jl ==="; continue; fi
   echo "=================== $t ==================="
   timeout 2700 julia --project=. "$f" 2>&1 \

@@ -1,5 +1,5 @@
 """
-Qwen-Image 2.1 pipeline support for JuliaVision.
+Qwen-Image 2.1 pipeline support for MantleToolbox.
 
 This package targets the official 32-layer, 7B visual transformer, Qwen3-VL-8B
 conditioner, and 64-channel Wan-derived VAE. The host-side pipeline contract is
@@ -419,7 +419,7 @@ function qwenimagetransformer(; context_tokens::Integer,
                               compact::Union{Nothing,AbstractDict}=compact_denoiser())
     graph_path = joinpath(dir, first(COMPONENT_FILES[:transformer]))
     isfile(graph_path) || throw(ArgumentError(
-        "Qwen-Image 2.1: the transformer graph is missing from the artifact at $dir, a packaging error (see JuliaVision's tools/README.md)."))
+        "Qwen-Image 2.1: the transformer graph is missing from the artifact at $dir, a packaging error (see MantleToolbox's tools/README.md)."))
     ctx = Int(context_tokens)
     2 <= ctx <= QWEN_IMAGE_21.max_prompt_tokens || throw(ArgumentError(
         "context_tokens must be in 2..$(QWEN_IMAGE_21.max_prompt_tokens), got $ctx"))
@@ -429,7 +429,7 @@ function qwenimagetransformer(; context_tokens::Integer,
     img = lh * lw
     lo, hi = imagetokenbounds(dir)
     lo <= img <= hi || throw(ArgumentError(
-        "a latent grid of $(lh)x$(lw) is $img image tokens and the graph was exported for $lo..$hi; this resolution needs an artifact exported with wider `i` bounds (see JuliaVision's tools/README.md)."))
+        "a latent grid of $(lh)x$(lw) is $img image tokens and the graph was exported for $lo..$hi; this resolution needs an artifact exported with wider `i` bounds (see MantleToolbox's tools/README.md)."))
     # `nothing` takes the half-precision route instead, which needs a `dir` that
     # has `transformer.safetensors` in it. Nothing ships one: it is 41 GB, and
     # the whole reason the compact checkpoint is the default is that it fits.

@@ -1,11 +1,11 @@
 """
 One whole Qwen-Image 2.1 generation, timed per stage, on each backend asked for.
 
-    julia --project=<repo-root> JuliaVision/QwenImageRunner/benchmark/generate.jl vulkan rocm
+    julia --project=<repo-root> MantleToolbox/QwenImageRunner/benchmark/generate.jl vulkan rocm
 
 or from a session, which is how it is meant to be run while working:
 
-    include("JuliaVision/QwenImageRunner/benchmark/generate.jl")
+    include("MantleToolbox/QwenImageRunner/benchmark/generate.jl")
     generationtimes(Mantle.Device())
 
 The stages are the three components of `examples/generate.jl`, in its order and

@@ -1,4 +1,4 @@
-# The JuliaVision documentation: every package README as one static site, built
+# The MantleToolbox documentation: every package README as one static site, built
 # with Bonito.
 #
 #     julia --project=<an environment with Bonito> docs/make.jl
@@ -46,7 +46,7 @@ function sitepages()
                 "3D" => ["Hunyuan3DRunner", "Trellis2Runner"],
                 "Audio" => ["WhisperRunner", "KokoroRunner"],
                 "Language" => ["BonsaiRunner", "HorizonRunner"]]
-    pages = [Page("", "Overview", "JuliaVision", "README.md", read(joinpath(REPO, "README.md"), String))]
+    pages = [Page("", "Overview", "MantleToolbox", "README.md", read(joinpath(REPO, "README.md"), String))]
     for (section, pkgs) in sections, pkg in pkgs
         push!(pages, readmepage(pkg, section))
     end
@@ -137,12 +137,12 @@ main { margin-left: 230px; padding: 24px 48px 80px; }
 function pageapp(page::Page, pages::Vector{Page}, sourceurl::AbstractString)
     body = Bonito.commonmark_to_dom(Bonito.bonito_parser(relink(page, pages, sourceurl)))
     return App(DOM.div(DOM.style(CSS), sidebar(page, pages), DOM.main(body), DontEscape(HIGHLIGHT));
-               title = page.route == "" ? "JuliaVision" : "JuliaVision: $(page.title)")
+               title = page.route == "" ? "MantleToolbox" : "MantleToolbox: $(page.title)")
 end
 
 function makedocs(; build = joinpath(REPO, "docs", "build"))
     branch = readchomp(`git -C $REPO rev-parse --abbrev-ref HEAD`)
-    sourceurl = "https://github.com/SimonDanisch/JuliaVision/blob/$branch/"
+    sourceurl = "https://github.com/SimonDanisch/MantleToolbox.jl/blob/$branch/"
     pages = sitepages()
     isdir(build) && rm(build; recursive = true)
     routes = Routes()

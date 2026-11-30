@@ -1,4 +1,4 @@
-"""Export pinned upstream OIDN networks to JuliaVision. Apache-2.0 upstream
+"""Export pinned upstream OIDN networks to MantleToolbox. Apache-2.0 upstream
 code/weights; see tools/licenses/oidn. No retraining or replacement weights."""
 import argparse, ast, hashlib, importlib.util, json, pathlib, sys, urllib.request
 import numpy as np

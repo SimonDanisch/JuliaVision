@@ -3,7 +3,7 @@ Publish HorizonRunner's fp16 export without keeping packaging duplicates.
 
     julia --project=. tools/publish_horizon_artifacts.jl <export> <tokenizer> <tiny> <workdir>
 
-Uses gh's existing login and uploads to JuliaVision's assets-v1 release. Requires
+Uses gh's existing login and uploads to MantleToolbox's assets-v1 release. Requires
 GNU tar, python3 and gzip (or HORIZON_GZIP pointing to pigz). Each tensor is copied byte for
 byte into a safetensors shard and verified against the source before upload.
 Only two compressed archives are staged at once; verified uploads are removed.
@@ -13,7 +13,7 @@ release assets after checking GitHub's SHA-256 digest.
 using Pkg.Artifacts, SHA, JSON3, TOML
 include(joinpath(@__DIR__, "shard_safetensors.jl"))
 
-const REPO = "SimonDanisch/JuliaVision"
+const REPO = "SimonDanisch/MantleToolbox.jl"
 const TAG = "assets-v1"
 const BINDINGS = joinpath(@__DIR__, "..", "HorizonRunner", "Artifacts.toml")
 const LICENSEDIR = joinpath(@__DIR__, "licenses", "horizon32b")

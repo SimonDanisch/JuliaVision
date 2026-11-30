@@ -1,4 +1,4 @@
-# JuliaVision WebGPU demos
+# MantleToolbox WebGPU demos
 
 The Bonito export runs the Hikari studio logo scene, Neural LUT, Depth Anything
 V2, Open Image Denoise, UVDoc, and SAM 2.1 in the browser. The image demos show
@@ -32,14 +32,14 @@ frame 144 of a whirlpool simulation, including foam, bubbles, and spray.
 
 ## Build and preview
 
-Use the active Julia project with the JuliaVision runners, Hikari, Bonito,
+Use the active Julia project with the MantleToolbox runners, Hikari, Bonito,
 ElectronCall, MeshIO, RayMakie, ImageFiltering, and WebGPU checkouts of Mantle
 and Lava. Mantle needs the `record_call` and `max_heap_size` options to export
 the commands.
 
 ```sh
-julia --project=. /path/to/JuliaVision/DemoApp/web/build.jl /tmp/juliavision-pages
-python3 -m http.server --bind 127.0.0.1 --directory /tmp/juliavision-pages 8000
+julia --project=. /path/to/MantleToolbox.jl/DemoApp/web/build.jl /tmp/mantle-toolbox-pages
+python3 -m http.server --bind 127.0.0.1 --directory /tmp/mantle-toolbox-pages 8000
 ```
 
 Open `http://127.0.0.1:8000/` in a WebGPU browser. To export a subset, append any
@@ -91,7 +91,7 @@ LiveGLTF.app()
 In a Bonito session, return the app as the result. To open it from a Julia REPL,
 serve it with `Bonito.Server(LiveGLTF.app(), "127.0.0.1", 8080)`.
 
-SAM 2.1 uses the Tiny checkpoint at 512 pixels. Export it from the JuliaVision
+SAM 2.1 uses the Tiny checkpoint at 512 pixels. Export it from the MantleToolbox
 checkout, then supply the graph directory to the capture build.
 
 ```sh
@@ -99,8 +99,8 @@ curl -fL https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_t
   -o /tmp/sam2.1_hiera_tiny.pt
 uv run tools/export_sam2.py --size tiny --resolution 512 --exact-points 4 --image-predictor \
   --checkpoint /tmp/sam2.1_hiera_tiny.pt --out /tmp/sam2-tiny-web
-julia --project=. /path/to/JuliaVision/DemoApp/web/build.jl \
-  --sam2-export /tmp/sam2-tiny-web /tmp/juliavision-pages
+julia --project=. /path/to/MantleToolbox.jl/DemoApp/web/build.jl \
+  --sam2-export /tmp/sam2-tiny-web /tmp/mantle-toolbox-pages
 ```
 
 Julia loads the usual artifacts and emits all WGSL on the build machine. The
@@ -129,9 +129,9 @@ Anything.
 
 ```sh
 capture=juliavision-webgpu-capture-v3.tar.gz
-tar -C /tmp/juliavision-pages --exclude='./index.html' --exclude='./bonito' \
+tar -C /tmp/mantle-toolbox-pages --exclude='./index.html' --exclude='./bonito' \
   -czf "/tmp/$capture" .
-gh release upload assets-v1 "/tmp/$capture" --repo SimonDanisch/JuliaVision
+gh release upload assets-v1 "/tmp/$capture" --repo SimonDanisch/MantleToolbox.jl
 (cd /tmp && sha256sum "$capture") > DemoApp/web/capture.sha256
 ```
 

@@ -41,7 +41,7 @@ import torch
 # CUDA build into the ROCm process and leave `torch.cuda.is_available()` False
 # with no explanation. Appending here, once the real torch is already bound, is
 # what makes the layering safe.
-_extra = os.environ.get("JULIAVISION_TORCH_EXTRA_SITE", "")
+_extra = os.environ.get("MANTLETOOLBOX_TORCH_EXTRA_SITE", os.environ.get("JULIAVISION_TORCH_EXTRA_SITE", ""))
 for _p in filter(None, _extra.split(os.pathsep)):
     if _p not in sys.path:
         sys.path.append(_p)

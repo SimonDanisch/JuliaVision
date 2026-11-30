@@ -7,7 +7,7 @@ Standard library only, and nothing is downloaded.
 The bug this pins: the exporters, reference dumps and PyTorch benchmark found
 their upstream repositories as `find_root() / "dev" / <name>`, and a `gen`
 symlink inside the repository made `find_root` return the repository itself. So
-five clones and a gigabyte of checkpoints were cloned into JuliaVision, unpinned,
+five clones and a gigabyte of checkpoints were cloned into MantleToolbox, unpinned,
 and no other machine had them. They are artifacts now; these checks keep it so.
 """
 
@@ -22,7 +22,7 @@ sys.path.insert(0, str(TOOLS))
 
 from artifacts import TOML, depots, installed, treehash  # noqa: E402
 
-RELEASE = "https://github.com/SimonDanisch/JuliaVision/releases/download/"
+RELEASE = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/"
 
 
 def bindings():

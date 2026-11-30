@@ -155,7 +155,7 @@ The exported ATen graph. Throws with the path it looked in rather than returning
 function whispergraph(precision::Symbol = :fp16)
     p = joinpath(assetdir(precision), "whisper.json")
     isfile(p) || throw(ArgumentError(
-        "Whisper large-v3-turbo: $p is missing from the `whisper` artifact, a packaging error (see JuliaVision's tools/README.md)."))
+        "Whisper large-v3-turbo: $p is missing from the `whisper` artifact, a packaging error (see MantleToolbox's tools/README.md)."))
     return loadgraph(p)
 end
 
@@ -240,7 +240,7 @@ buffers, and a module global holding one is baked into the package image with a
 """
 function whispermodel(; backend = Mantle.defaultbackend(), precision::Symbol = :fp16)
     ready() || throw(ArgumentError(
-        "Whisper large-v3-turbo: the `whisper` artifact is incomplete, a packaging error (see JuliaVision's tools/README.md)."))
+        "Whisper large-v3-turbo: the `whisper` artifact is incomplete, a packaging error (see MantleToolbox's tools/README.md)."))
     WhisperEncoder(backend, Model(Dict("whisper" => whispergraph(precision)),
                                   whisperweights(precision); backend))
 end

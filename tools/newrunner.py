@@ -1,4 +1,4 @@
-"""Scaffold the runner packages in dev/JuliaVision from the registry in models.py.
+"""Scaffold the runner packages in dev/MantleToolbox.jl from the registry in models.py.
 
     uv run tools/newrunner.py            # write any package that does not exist
     uv run tools/newrunner.py --force    # overwrite them
@@ -19,18 +19,18 @@ produces a package with nothing cached rather than an error.
 
 import argparse
 
+from common import TOOLBOX_CHECKOUT_NAMES
 from models import MODELS, ROOT
 
 # Where the packages live depends on how `tools/` was reached. Symlinked into a
-# parent repo, ROOT is that parent and the monorepo sits under dev/JuliaVision;
-# run from inside a plain JuliaVision checkout, ROOT *is* the monorepo. Ask which
+# parent repo, ROOT is that parent and the monorepo sits under dev/MantleToolbox.jl;
+# run from inside a plain MantleToolbox checkout, ROOT *is* the monorepo. Ask which
 # one holds the packages — the wrong guess silently writes a new tree at
-# JuliaVision/dev/JuliaVision instead of failing.
-JV = (ROOT / "dev" / "JuliaVision" if (ROOT / "dev" / "JuliaVision" / "DNNKernels").is_dir()
-      else ROOT if (ROOT / "DNNKernels").is_dir()
-      else None)
+# MantleToolbox/dev/MantleToolbox.jl instead of failing.
+checkout_dirs = [ROOT / "dev" / name for name in TOOLBOX_CHECKOUT_NAMES]
+JV = next((path for path in [*checkout_dirs, ROOT] if (path / "DNNKernels").is_dir()), None)
 if JV is None:
-    raise SystemExit(f"cannot find the JuliaVision packages from {ROOT}")
+    raise SystemExit(f"cannot find the MantleToolbox packages from {ROOT}")
 
 PROJECT = """\
 name = "{package}"

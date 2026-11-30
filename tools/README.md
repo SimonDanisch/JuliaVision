@@ -28,9 +28,9 @@ script's header describes it.
 ```sh
 uv run --no-project --python 3.12 --index https://download.pytorch.org/whl/cpu \
   --with torch==2.9.1+cpu --with safetensors --with numpy \
-  python dev/JuliaVision/tools/export_oidn.py --checkout dev/oidn \
-  --output dev/JuliaVision/gen/graphs/oidn
-julia --project=. dev/JuliaVision/tools/make_oidn_artifacts.jl
+  python dev/MantleToolbox.jl/tools/export_oidn.py --checkout dev/oidn \
+  --output dev/MantleToolbox.jl/gen/graphs/oidn
+julia --project=. dev/MantleToolbox.jl/tools/make_oidn_artifacts.jl
 ```
 
 The exporter verifies the Git LFS weight SHA-256 values; `provenance.json` pins
@@ -38,7 +38,7 @@ code commit `6602ee2ca38a1a2a02135beed8f6e68eed630180` and weight commit
 `28883d1769d5930e13cf7f1676dd852bd81ed9e7`. The packer keeps the published
 download for unchanged content. For new content, upload `oidn-models.tar.gz`
 first and pass its URL as the packer's second argument. Test references:
-`--references dev/JuliaVision/OIDNRunner/test/references` on the exporter for
+`--references dev/MantleToolbox.jl/OIDNRunner/test/references` on the exporter for
 the networks, and `tools/reference_oidn.py --library <libOpenImageDenoise.so>
 --models <pinned weights> --output <...>/pipeline-reference.safetensors` (add
 `--width 815 --height 47` for `tiled-reference.safetensors`) with the released

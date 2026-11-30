@@ -4,4 +4,4 @@ lazy = true
 
     [[uvdoc.download]]
     sha256 = "f99a90f0fcbc1241f8e222e3ef4cc952ddcece7286719a55b964636bb82c5103"
-    url = "https://github.com/SimonDanisch/JuliaVision/releases/download/assets-v1/uvdoc.tar.gz"
+    url = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/assets-v1/uvdoc.tar.gz"

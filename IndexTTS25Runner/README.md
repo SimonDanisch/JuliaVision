@@ -22,7 +22,7 @@ end
 ```
 
 Models are Julia artifacts downloaded on first use from the
-[model release](https://github.com/SimonDanisch/JuliaVision/releases/tag/indextts25-v1)
+[model release](https://github.com/SimonDanisch/MantleToolbox.jl/releases/tag/indextts25-v1)
 and reused across sessions.
 The base and German GPTs share all seven acoustic networks. The Qwen emotion
 classifier loads only when `emotiontext` or the text-emotion options are used.

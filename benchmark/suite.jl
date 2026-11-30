@@ -5,9 +5,9 @@
 #     julia --project=<repo-root> benchmark/suite.jl --no-torch      # this tree only
 #     julia --project=<repo-root> benchmark/suite.jl --compare results/latest.json
 #
-# The project is the REPO ROOT and not `JuliaVision`: the runners and
+# The project is the REPO ROOT and not `MantleToolbox`: the runners and
 # `BenchmarkTools` are both resolvable there, and adding BenchmarkTools to
-# JuliaVision's own Project would be a dependency for a benchmark.
+# MantleToolbox's own Project would be a dependency for a benchmark.
 #
 # ## What is stored, and why in BenchmarkTools' format
 #

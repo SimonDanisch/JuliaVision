@@ -4,4 +4,4 @@ lazy = true
 
     [[depthanything.download]]
     sha256 = "b4238835539c20c83dbe300169c3ab94d178e9c4b59395e1b59ee802f7b7a612"
-    url = "https://github.com/SimonDanisch/JuliaVision/releases/download/assets-v1/depthanything.tar.gz"
+    url = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/assets-v1/depthanything.tar.gz"

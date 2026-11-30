@@ -1,13 +1,13 @@
-# Brief: IndexTTS25Runner in JuliaVision
+# Brief: IndexTTS25Runner in MantleToolbox
 
-Port **IndexTTS-2.5** (Bilibili) to JuliaVision as `IndexTTS25Runner`. It must produce the same audio as the PyTorch reference, and be as fast as possible on this PC's GPUs.
+Port **IndexTTS-2.5** (Bilibili) to MantleToolbox as `IndexTTS25Runner`. It must produce the same audio as the PyTorch reference, and be as fast as possible on this PC's GPUs.
 
 Why this model: it is the only open-weight TTS trained to take the **voice from one clip and the emotion from a second clip**. CrawCity needs that for German character dialogue (Odyssee). Research: `/sim/Programmieren/CrawCity/reports/IndexTTS2 emotion cloning comparison.md`.
 
 ## Where to work
 
-- **Checkout:** `/sim/Programmieren/VideoEdit/dev/JuliaVision` (branch `sd/mantle-dev`), the live JuliaVision.
-- **Julia env:** `/sim/Programmieren/VideoEdit`, which devs the JuliaVision packages by path. Use `bt_julia_eval` with `env_path = /sim/Programmieren/VideoEdit`.
+- **Checkout:** `/sim/Programmieren/VideoEdit/dev/MantleToolbox.jl` (branch `sd/mantle-dev`), the live MantleToolbox.
+- **Julia env:** `/sim/Programmieren/VideoEdit`, which devs the MantleToolbox packages by path. Use `bt_julia_eval` with `env_path = /sim/Programmieren/VideoEdit`.
 - **Default Mantle device:** RX 7900 XTX (RADV). The machine also has an RTX 4000 Ada.
 
 ## Read first
@@ -56,6 +56,6 @@ Why this model: it is the only open-weight TTS trained to take the **voice from 
 4. **Shipping:** tests in `IndexTTS25Runner/test`, with artifacts bound like the other runners. Follow the `gen/` conventions: delete tarballs once uploaded and shards once bound, since `/sim` is nearly full.
 5. **Top speed, measured like `bench_all.jl` / `baseline_all.py`:** same card, same dtype, clock ramp, median (GUARDRAILS §5 and §6).
    - PyTorch eager on the RTX 4000 Ada is the reference to beat.
-   - Report JuliaVision on both the RTX 4000 Ada and the RX 7900 XTX.
+   - Report MantleToolbox on both the RTX 4000 Ada and the RX 7900 XTX.
    - Give RTF per stage. The GPT decode will dominate, so focus on the KV cache, fused sampling and launch overhead, then the flow-matching steps and BigVGAN.
 6. **Report:** keep `plans/projects/indextts25/REPORT.md` current, with parity numbers, the RTF table against PyTorch, and anything still missing.

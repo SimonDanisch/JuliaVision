@@ -20,7 +20,7 @@ MODIFICATIONS, per section 3(b) of the Agreement
 The files here are NOT the upstream files. Each was changed, as follows.
 
   * `qwenimage21_*.json` are graph exports traced out of the Diffusers and
-    Transformers implementations into JuliaVision's own operator format: the
+    Transformers implementations into MantleToolbox's own operator format: the
     transformer, text encoder and VAE decoder by `tools/export_qwenimage21.py`,
     and for reference images the vision tower, the language model with
     multimodal positions, the VAE encoder, and the transformer split into

@@ -286,7 +286,7 @@ sample counts match upstream. Automated scores do not establish perceptual
 equivalence; the waveform deviation reported above remains real.
 
 All **16 model artifacts are published** in
-[indextts25-v1](https://github.com/SimonDanisch/JuliaVision/releases/tag/indextts25-v1)
+[indextts25-v1](https://github.com/SimonDanisch/MantleToolbox.jl/releases/tag/indextts25-v1)
 as of October 24, 2026, following the user's upload approval. The archives total
 8,930,193,501 bytes. Every remote size and GitHub SHA-256 digest matches the
 verified local manifest and `Artifacts.toml`; all 16 public download URLs return

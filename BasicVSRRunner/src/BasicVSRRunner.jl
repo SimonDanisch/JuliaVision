@@ -63,7 +63,7 @@ function basicvsrppgraph()
     dir = assetdir()
     p = joinpath(dir, "basicvsrpp.json")
     isfile(p) || throw(ArgumentError(
-        "BasicVSR++: $p is missing from the `basicvsrpp` artifact, a packaging error (see JuliaVision's tools/README.md)."))
+        "BasicVSR++: $p is missing from the `basicvsrpp` artifact, a packaging error (see MantleToolbox's tools/README.md)."))
     return loadgraph(p)
 end
 
@@ -122,7 +122,7 @@ the time anyone loads it.
 function basicvsrppmodel(; backend = Mantle.defaultbackend())
     dir = assetdir()
     ready() || throw(ArgumentError(
-        "BasicVSR++: the `basicvsrpp` artifact at $dir is incomplete, a packaging error (see JuliaVision's tools/README.md)."))
+        "BasicVSR++: the `basicvsrpp` artifact at $dir is incomplete, a packaging error (see MantleToolbox's tools/README.md)."))
     BasicVSRPP(backend, Model(Dict("basicvsrpp" => basicvsrppgraph()),
                               basicvsrppweights(); backend))
 end

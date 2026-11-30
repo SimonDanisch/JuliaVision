@@ -14,7 +14,7 @@ depot, so a fresh machine or a second workspace needs nothing cloned by hand.
 These used to be `git clone`s under `<root>/dev/`, where `root` was whatever
 `common.find_root` guessed. The `gen` symlink inside the repository made it guess
 the repository itself, so five clones and a gigabyte of checkpoints ended up
-inside JuliaVision, unpinned, and invisible to every other machine.
+inside MantleToolbox, unpinned, and invisible to every other machine.
 
 Resolution is split on purpose. The hit path is pure Python: an artifact lives
 at `<depot>/artifacts/<git-tree-sha1>`, and the tree hash is in the TOML. A miss

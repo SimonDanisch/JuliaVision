@@ -1,4 +1,4 @@
-# JuliaVision
+# MantleToolbox.jl
 
 Neural networks and image kernels on the GPU, from Julia, through
 [Lava](https://github.com/SimonDanisch/Lava.jl) and Mantle: one SPIR-V module per
@@ -9,7 +9,7 @@ per model whose job is to have no cold start.
 Every picture below was made by these packages on one Radeon 8060S, and the inputs
 too: Qwen-Image drew them, and the other models took it from there.
 
-The [Bonito WebGPU demos](https://simondanisch.github.io/JuliaVision/) run
+The [Bonito WebGPU demos](https://simondanisch.github.io/MantleToolbox.jl/) run
 Hikari with Open Image Denoise, Neural LUT, Depth Anything V2, UVDoc, and
 interactive SAM 2.1 directly in a browser. See the [demo build guide](DemoApp/web/README.md).
 
@@ -78,7 +78,7 @@ Not ported yet, each a package that loads and precompiles with nothing to run:
 | `ZImageRunner` | text to image, Z-Image-Turbo 6B | `group_norm`, a VAE decoder |
 | `QwenImageEditRunner` | instruction edits, Qwen-Image-Edit-2511 | 57 GB of weights; an int4 dequant in the GEMM epilogue |
 
-Four of these are audio models, and `JuliaVision` is not where a speech
+Four of these are audio models, and `MantleToolbox` is not where a speech
 recogniser belongs. Renaming is a separate job from porting.
 
 The repository itself has no LICENSE file yet. The pictures on this page start

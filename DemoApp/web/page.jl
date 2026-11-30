@@ -96,7 +96,7 @@ function card(demo)
 end
 
 function page(demos, executor_file, features)
-    return Bonito.App(; title="JuliaVision · WebGPU demos") do session
+    return Bonito.App(; title="MantleToolbox · WebGPU demos") do session
         script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
         style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
         executor = Bonito.url(session, Bonito.Asset(executor_file))
@@ -104,10 +104,10 @@ function page(demos, executor_file, features)
             Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "qwen-tokenizer.js"))) : ""
         return D.main(
             D.link(; rel="stylesheet", href=style),
-            D.nav(D.a("JuliaVision on GitHub"; href="https://github.com/SimonDanisch/JuliaVision")),
-            D.header(D.h1("JuliaVision on WebGPU"),
+            D.nav(D.a("MantleToolbox on GitHub"; href="https://github.com/SimonDanisch/MantleToolbox.jl")),
+            D.header(D.h1("MantleToolbox on WebGPU"),
                      D.p("Run Julia’s models and path tracer on your device.")),
-            D.section(map(card, demos)...; class="demos", Symbol("aria-label") => "JuliaVision demos"),
+            D.section(map(card, demos)...; class="demos", Symbol("aria-label") => "MantleToolbox demos"),
             D.script(""; type="module", src=script);
             Symbol("data-executor") => executor, Symbol("data-features") => join(features, ' '),
             Symbol("data-tokenizer") => tokenizer)

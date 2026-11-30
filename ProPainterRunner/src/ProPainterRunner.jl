@@ -68,7 +68,7 @@ function propaintergraph()
     dir = assetdir()
     p = joinpath(dir, "propainter.json")
     isfile(p) || throw(ArgumentError(
-        "ProPainter: $p is missing; the model has no published artifact yet (see JuliaVision's tools/README.md)."))
+        "ProPainter: $p is missing; the model has no published artifact yet (see MantleToolbox's tools/README.md)."))
     return loadgraph(p)
 end
 

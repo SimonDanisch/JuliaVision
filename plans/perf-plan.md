@@ -1,15 +1,15 @@
 # SAM 2.1 performance — where it stands and what to do next
 
-> Paths in this file — `dev/Lava`, `dev/JuliaVision`, `tools/`, `gen/` — are relative to the
+> Paths in this file — `dev/Lava`, `dev/MantleToolbox.jl`, `tools/`, `gen/` — are relative to the
 > **workspace root**: the untracked scratch directory that contains `dev/`. This file used to
 > live there; it moved into the repo so all three machines share one copy.
 
 
 Parked 2026-07-29 for the repository refactor, which is done: the packages moved
-to [JuliaVision](https://github.com/SimonDanisch/JuliaVision) (`LavaDNN` is
+to [MantleToolbox](https://github.com/SimonDanisch/MantleToolbox.jl) (`LavaDNN` is
 `DNNKernels` there) and the editor to
 [VideoEditor.jl](https://github.com/SimonDanisch/VideoEditor.jl). Paths below
-are written as they were; `dev/LavaDNN` now means `dev/JuliaVision/DNNKernels`.
+are written as they were; `dev/LavaDNN` now means `dev/MantleToolbox.jl/DNNKernels`.
 
 Everything is measured on the RTX 4000 Ada at 2265 MHz, autocast precision,
 against `tools/sam2_pytorch_baseline.py` on the same card.
@@ -2358,7 +2358,7 @@ index arithmetic, which is fine for global but will need revisiting for shared.
    do not assume. It is strictly worse than flash on both axes, so try flash
    first.
 
-6. ~~`native_layer_norm` at **8.81x**.~~ Done (JuliaVision 381ee42): one kernel,
+6. ~~`native_layer_norm` at **8.81x**.~~ Done (MantleToolbox 381ee42): one kernel,
    two passes instead of six, 0.341 -> 0.068 ms on the dominant shape and
    **314.4 -> 269.9 ms end to end**. It is also *more* accurate than the
    expression it replaces (1.15e-07 against 4.91e-07 versus a Float64

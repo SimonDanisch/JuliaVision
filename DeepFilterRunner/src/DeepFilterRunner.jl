@@ -64,7 +64,7 @@ function deepfilternetgraph()
     dir = assetdir()
     p = joinpath(dir, "deepfilternet.json")
     isfile(p) || throw(ArgumentError(
-        "DeepFilterNet3: $p is missing; the model has no published artifact yet (see JuliaVision's tools/README.md)."))
+        "DeepFilterNet3: $p is missing; the model has no published artifact yet (see MantleToolbox's tools/README.md)."))
     return loadgraph(p)
 end
 
