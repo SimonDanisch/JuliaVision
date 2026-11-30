@@ -18,6 +18,9 @@ const HIKARI_SCENES = (
     (; id="hikari-blackhole", title="Black hole · GRMHD plasma",
         detail="A custom Julia medium bends light through simulated plasma using the Schwarzschild metric.",
         source="https://github.com/SimonDanisch/Makie4Science/tree/9b908f83963f8cf8882dc9ed88c270ad997443f7/Blackhole"),
+    (; id="hikari-breeze", title="Breeze · BOMEX clouds",
+        detail="Path trace sunlight scattering through a cloud field from the BOMEX atmospheric simulation.",
+        source="https://github.com/SimonDanisch/RayDemo/blob/ffd4d1fc99014306138ef3102e307a6329fc69f1/Volumes/cloud_bomex.jl"),
     (merge(s, (; source="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/$(s.model)"))
      for s in HIKARI_GLTF_SCENES)...,
 )
@@ -74,17 +77,27 @@ function card(demo)
         class="demo", Symbol("data-manifest") => demo.manifest)
 end
 
-function page(demos, executor_file, features)
+function maelstrom_card(still)
+    return D.article(
+        D.header(D.h2("Maelstrom"), D.p("A Hikari still from a Maelstrom.jl simulation of a whirlpool, with water and foam.")),
+        D.a(D.img(; src=still, alt="Path-traced turquoise whirlpool with white foam", loading="lazy");
+            class="image", href=still),
+        class="demo")
+end
+
+function page(demos, executor_file, features, still)
     return Bonito.App(; title="JuliaVision · WebGPU demos") do session
         script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
         style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
         executor = Bonito.url(session, Bonito.Asset(executor_file))
+        cards = collect(map(card, demos))
+        still === nothing || insert!(cards, 2, maelstrom_card(still))
         return D.main(
             D.link(; rel="stylesheet", href=style),
             D.nav(D.a("JuliaVision on GitHub"; href="https://github.com/SimonDanisch/JuliaVision")),
             D.header(D.h1("JuliaVision on WebGPU"),
                      D.p("Run Julia’s image models and path tracer on your device.")),
-            D.section(map(card, demos)...; class="demos", Symbol("aria-label") => "WebGPU demos"),
+            D.section(cards...; class="demos", Symbol("aria-label") => "JuliaVision demos"),
             D.script(""; type="module", src=script);
             Symbol("data-executor") => executor, Symbol("data-features") => join(features, ' '))
     end
@@ -156,7 +169,11 @@ function export_page(output; selected=map(d -> d.id, DEMO_CATALOG))
     end
     features = sort!(unique!([feature for demo in demos for asset in (demo, demo.scenes...)
                              for feature in asset.features]))
-    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features);
+    still_path = joinpath(root, "maelstrom.png")
+    still = if "hikari" in selected && isfile(still_path)
+        "maelstrom.png?v=" * first(bytes2hex(open(sha256, still_path)), 12)
+    end
+    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features, still);
         asset_server=Bonito.AssetFolder(root, root))
     return root
 end

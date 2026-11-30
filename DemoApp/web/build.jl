@@ -8,6 +8,7 @@ include("capture.jl")
 include("demos.jl")
 include("hikari_gltf.jl")
 include("hikari_blackhole.jl")
+include("hikari_breeze.jl")
 include("sam2_demo.jl")
 
 function capture_demo(output, demo)
@@ -29,7 +30,8 @@ function capture_demo(output, demo)
 end
 
 function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothing,
-               blackhole_film=nothing, blackhole_snapshot=nothing)
+               blackhole_film=nothing, blackhole_snapshot=nothing,
+               breeze_volume=nothing, maelstrom_still=nothing)
     root = abspath(output)
     specs = DEMOS
     if sam2_export !== nothing
@@ -57,8 +59,13 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
     else
         ()
     end
-    for demo in (filter(d -> d.id in selected, specs)..., gltf_specs..., blackhole_specs...)
+    breeze_specs = breeze_volume !== nothing && "hikari" in selected ?
+        (breeze_demo(abspath(breeze_volume)),) : ()
+    for demo in (filter(d -> d.id in selected, specs)..., gltf_specs..., blackhole_specs..., breeze_specs...)
         Base.invokelatest(capture_demo, root, demo)
+    end
+    if maelstrom_still !== nothing && "hikari" in selected
+        cp(maelstrom_still, joinpath(root, "maelstrom.png"))
     end
     return export_page(root; selected)
 end
@@ -68,6 +75,8 @@ function main(args)
     gltf_scenes = nothing
     blackhole_film = nothing
     blackhole_snapshot = nothing
+    breeze_volume = nothing
+    maelstrom_still = nothing
     while !isempty(args) && startswith(first(args), "--")
         flag = popfirst!(args)
         isempty(args) && error("Missing directory for $flag")
@@ -79,13 +88,18 @@ function main(args)
             blackhole_film = popfirst!(args)
         elseif flag == "--blackhole-snapshot"
             blackhole_snapshot = popfirst!(args)
+        elseif flag == "--breeze-volume"
+            breeze_volume = popfirst!(args)
+        elseif flag == "--maelstrom-still"
+            maelstrom_still = popfirst!(args)
         else
             error("Unknown option $flag")
         end
     end
     isempty(args) && error("Usage: julia --project=. DemoApp/web/build.jl [OPTIONS] OUTPUT [DEMO...]")
     output = popfirst!(args)
-    build(output; selected=isempty(args) ? nothing : args, sam2_export, gltf_scenes, blackhole_film, blackhole_snapshot)
+    build(output; selected=isempty(args) ? nothing : args, sam2_export, gltf_scenes,
+          blackhole_film, blackhole_snapshot, breeze_volume, maelstrom_still)
 end
 
 end

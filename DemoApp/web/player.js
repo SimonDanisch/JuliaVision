@@ -53,18 +53,19 @@ function imageBytes(bitmap, { width, height, channels, xfirst }, inputRect) {
     return new Uint8Array(data.buffer);
 }
 
-async function materialize(value, signal, bitmap, inputRect) {
-    if (Array.isArray(value)) return Promise.all(value.map(item => materialize(item, signal, bitmap, inputRect)));
+async function materialize(value, signal, bitmap, inputRect, onAsset) {
+    if (Array.isArray(value)) return Promise.all(value.map(item => materialize(item, signal, bitmap, inputRect, onAsset)));
     if (value === null || typeof value !== "object") return value;
     if (value.file && value.encoding) {
         if (value.prompt) return value;
         if (value.input && bitmap) return imageBytes(bitmap, value.input, inputRect);
+        onAsset();
         let response = await loadAsset(value.file, signal);
         if (value.gzip) response = new Response(response.body.pipeThrough(new DecompressionStream("gzip")));
         return value.encoding === "wgsl" ? response.text() : new Uint8Array(await response.arrayBuffer());
     }
     return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, item]) =>
-        [key, await materialize(item, signal, bitmap, inputRect)])));
+        [key, await materialize(item, signal, bitmap, inputRect, onAsset)])));
 }
 
 function float16(bits) {
@@ -245,17 +246,25 @@ function paintMask(canvas, poster, values, shape, selection, points) {
 function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo, inputRect) {
     const pending = new Map();
     let next = 0;
-    return async index => {
+    return async (index, onDownload) => {
         // Read ahead while keeping uploads and GPU commands in capture order.
         while (next < Math.min(steps.length, index + 8)) {
             const step = steps[next];
             if (methods.has(step.name)) {
-                pending.set(next, materialize(step.args, signal, bitmap, inputRect).then(
-                    args => ({ args }), error => ({ error })));
+                const entry = { asset: false, ready: false };
+                entry.result = materialize(step.args, signal, bitmap, inputRect, () => {
+                    entry.asset = true;
+                }).then(args => ({ args }), error => ({ error })).then(result => {
+                    entry.ready = true;
+                    return result;
+                });
+                pending.set(next, entry);
             }
             next++;
         }
-        const { args, error } = await pending.get(index);
+        const entry = pending.get(index);
+        if (entry.asset && !entry.ready) onDownload?.();
+        const { args, error } = await entry.result;
         if (index < repeatFrom || index >= repeatTo) pending.delete(index);
         if (error) throw error;
         return args;
@@ -276,7 +285,7 @@ function showStatus(card, message, busy = false) {
     card.querySelector(".spinner").hidden = !busy;
 }
 
-function studioCamera(card, { eye, target, fov, matrices, min_eye_radius = 0 }, signal) {
+function studioCamera(card, { eye, target, fov, matrices, min_eye_radius = 0, camera_exclusion_box }, signal) {
     const surface = card.querySelector(".image");
     const reset = card.querySelector("[data-camera-reset]");
     const pointers = new Map();
@@ -311,11 +320,15 @@ function studioCamera(card, { eye, target, fov, matrices, min_eye_radius = 0 }, 
         }
         if (center === pose.target && distance === pose.distance && yaw === pose.yaw && pitch === pose.pitch) return;
         const next = { target: center, yaw, pitch, distance };
-        // The recorded camera starts outside the plasma. Keep that initial
-        // medium valid even after a pan followed by an orbit or zoom.
-        if (min_eye_radius > 0) {
+        // The capture starts rays outside the volume and records that medium.
+        if (min_eye_radius > 0 || camera_exclusion_box) {
             const back = basis(next)[2];
-            if (Math.hypot(...center.map((v, i) => v + distance * back[i])) < min_eye_radius) return;
+            const position = center.map((v, i) => v + distance * back[i]);
+            if (Math.hypot(...position) < min_eye_radius) return;
+            if (camera_exclusion_box) {
+                const [lo, hi] = camera_exclusion_box;
+                if (position.every((v, i) => lo[i] <= v && v <= hi[i])) return;
+            }
         }
         setPose(next);
     }
@@ -387,10 +400,9 @@ function studioCamera(card, { eye, target, fov, matrices, min_eye_radius = 0 }, 
     };
 }
 
-async function runHikari(card, config, steps, loadStep, execute, signal) {
+async function runHikari(card, camera, config, steps, loadStep, execute, signal) {
     const canvas = card.querySelector("canvas");
     const poster = card.querySelector("img");
-    const camera = studioCamera(card, config, signal);
     const { reset, sample, guides, preview, denoise, last } = config;
     const play = async (first, end, revision, samples) => {
         let bytes;
@@ -415,7 +427,9 @@ async function runHikari(card, config, steps, loadStep, execute, signal) {
             bytes = await execute(step, args) ?? bytes;
         }
     };
-    let revision = -1, samples = 0, nextDenoise = 4;
+    let samples = config.initial_samples ?? 0;
+    let revision = samples ? 0 : -1;
+    let nextDenoise = samples ? samples + 10 : 4;
     while (true) {
         signal.throwIfAborted();
         if (revision !== camera.revision) {
@@ -474,7 +488,6 @@ async function runDemo(card, stopSignal, retry = false) {
         signal.throwIfAborted();
         const missing = required.filter(feature => !info.features.includes(feature));
         if (missing.length) throw new Error(`GPU features required by this demo: ${missing.join(", ")}`);
-        showStatus(card, "Setting up demo…", true);
         const repeatTo = capture.steps.findIndex(step => step.name === "repeat");
         const cameraConfig = capture.steps.find(step => step.name === "camera")?.args;
         const repeatFrom = cameraConfig?.reset ?? capture.steps[repeatTo]?.args.start ?? 0;
@@ -482,7 +495,11 @@ async function runDemo(card, stopSignal, retry = false) {
         // and mask output cover the entire source image, even for wide uploads.
         const inputRect = masks ? (_, width, height) => [0, 0, width, height] : imageFit;
         const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom, cameraConfig?.last ?? repeatTo, inputRect);
-        let lastRead, lastSamples, sampleOffset = 0;
+        const settingUp = cameraConfig ? "Setting up scene…" : "Setting up model…";
+        const downloading = () => showStatus(card, "Downloading shaders and data…", true);
+        showStatus(card, settingUp, true);
+        let lastRead, lastSamples, camera, sampleOffset = 0;
+        let hasFrame = false;
         const points = [];
         let selectedPoints, prompt, scores;
         let promptIndex, promptLimit;
@@ -520,8 +537,8 @@ async function runDemo(card, stopSignal, retry = false) {
             signal.throwIfAborted();
             const step = capture.steps[index];
             if (step.name === "camera") {
-                showStatus(card, "Tracing first samples…", true);
-                await runHikari(card, cameraConfig, capture.steps, loadStep, execute, signal);
+                if (!cameraConfig.initial_samples) showStatus(card, "Tracing first samples…", true);
+                await runHikari(card, camera, cameraConfig, capture.steps, loadStep, execute, signal);
                 return;
             }
             if (step.name === "prompt") {
@@ -564,8 +581,12 @@ async function runDemo(card, stopSignal, retry = false) {
                 continue;
             }
             if (step.name === "frame") {
+                // A drag can arrive while the denoiser for the original view is compiling.
+                if (camera?.revision) continue;
                 paint(canvas, lastRead, step.args, bitmap);
                 poster.hidden = true;
+                hasFrame = true;
+                if (cameraConfig) camera ??= studioCamera(card, cameraConfig, signal);
                 if (compare) {
                     compare.hidden = false;
                     compare.textContent = "Show input";
@@ -576,14 +597,16 @@ async function runDemo(card, stopSignal, retry = false) {
                 continue;
             }
             if (!methods.has(step.name)) throw new Error(`Unsupported GPU command ${step.name}`);
-            const building = pipelineMethods.has(step.name);
-            const preparing = !lastRead && !prompt;
-            if (preparing && (building || step.name === "submit")) {
-                showStatus(card, "Downloading shaders and data…", true);
+            let args = await loadStep(index, downloading);
+            if (pipelineMethods.has(step.name)) {
+                showStatus(card, "Compiling shaders…", true);
+            } else if (prompt) {
+                showStatus(card, "Finding masks…", true);
+            } else if (step.name === "readBuffer" && capture.steps[index + 1]?.name === "frame") {
+                showStatus(card, cameraConfig ? "Tracing samples…" : "Running model…", true);
+            } else if (!hasFrame) {
+                showStatus(card, settingUp, true);
             }
-            let args = await loadStep(index);
-            if (building) showStatus(card, "Compiling shaders…", true);
-            else if (preparing) showStatus(card, cameraConfig ? "Setting up scene…" : "Setting up model…", true);
             if (step.name === "submit" && prompt) {
                 const [commands, ...rest] = args;
                 args = [commands.map(command => command.data?.prompt

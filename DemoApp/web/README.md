@@ -2,11 +2,11 @@
 
 The Bonito export runs the Hikari studio logo scene, Neural LUT, Depth Anything
 V2, Open Image Denoise, UVDoc, and SAM 2.1 in the browser. The image demos show
-the input before processing. Hikari renders at 512 × 512. Drag to orbit,
+the input before processing. The Hikari studio renders at 512 × 512. Drag to orbit,
 right-drag or Shift-drag to pan, and scroll or pinch to zoom. Reset camera or
 double-click to restore the studio view. Moving the camera restarts sampling.
-Once the view settles, OIDN filters the four-sample frame and updates every ten
-more samples until Stop.
+Hikari displays the first sample while setting up OIDN. Once the view settles,
+OIDN filters the four-sample frame and updates every ten more samples until Stop.
 Each demo has one Start/Stop button. Starting another demo keeps the current
 output visible and releases the previous demo's GPU allocations. Starting it
 again runs from the beginning. The page shares one WebGPU device and Mantle's
@@ -21,6 +21,9 @@ prompts reuse the current image embedding.
 The Hikari scene picker includes the Blackhole film's Schwarzschild medium.
 The camera traces through a real GRMHD snapshot, including light bending and
 Doppler shifts. The default camera stays outside the plasma volume.
+The Breeze scene traces the BOMEX cloud field at 864 × 300. The bundled
+Maelstrom still shows simulation frame 87, rendered in Hikari at 1280 × 720
+with 400 samples per pixel.
 
 ## Build and preview
 
@@ -49,6 +52,11 @@ and pass `--blackhole-film DIR --blackhole-snapshot FILE`. Use the
 Blackhole project's `film` directory for `DIR` and its Illinois MAD snapshot
 `torus.out0.05000.h5` for `FILE`. The capture uses the film's plasma and
 Schwarzschild transport with a black background.
+
+For Breeze, pass `--breeze-volume FILE` with RayDemo's
+`Volumes/bomex_1024.nanovdb`. The capture preserves the original cloud density
+and camera. Pass `--maelstrom-still FILE` with a ray-traced Maelstrom PNG to
+include the gallery card. Both assets are published with the capture archive.
 
 ## Live GLB uploads
 

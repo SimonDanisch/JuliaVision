@@ -12,7 +12,8 @@ const STUDIO_TARGET = Point3f(0, 0, 0.9)
 const STUDIO_FOV = 30f0
 
 function studio_film(device, resolution=256; eye=STUDIO_EYE, target=STUDIO_TARGET, fov=STUDIO_FOV)
-    film = Hikari.Film(device, Hikari.Film(Point2f(resolution, resolution)))
+    dimensions = resolution isa Integer ? (resolution, resolution) : resolution
+    film = Hikari.Film(device, Hikari.Film(Point2f(dimensions...)))
     camera = Hikari.PerspectiveCamera(eye, target, film; up=Vec3f(0, 0, 1), fov)
     return film, camera
 end
@@ -36,18 +37,24 @@ function studio_camera_matrices(camera)
 end
 
 function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, target=STUDIO_TARGET,
-                fov=STUDIO_FOV, min_eye_radius=0f0)
+                fov=STUDIO_FOV, min_eye_radius=0f0, camera_exclusion_box=nothing,
+                resolution=512, max_depth=24, has_infinite_lights=false, sensor=nothing)
     scene = scene_builder(device)
-    film, camera = studio_film(device, 512; eye, target, fov)
-    integrator = Hikari.VolPath(; samples=1, max_depth=24)
-    denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=512)
-    filtered = similar(film.framebuffer)
+    film, camera = studio_film(device, resolution; eye, target, fov)
+    integrator = Hikari.VolPath(; samples=1, max_depth)
+    sensor === nothing || (integrator.sensor = sensor)
+    denoiser = nothing
     try
         sample!() = Hikari.render!(integrator, scene, film, camera; samples=1, finalize_framebuffer=false)
         sample!()
+        Hikari.finalize_film!(integrator, film)
+        frame!(c, Hikari.postprocess!(film; wait=false); channels=4, samples=1)
+
+        denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=512)
+        filtered = similar(film.framebuffer)
         camera_ref = integrator.perrun.camera
         guide_camera = StudioGuideCamera(Mantle.storage(camera_ref))
-        guides!() = Hikari.launch_single_ray_guides!(film, scene, guide_camera; has_infinite_lights=false)
+        guides!() = Hikari.launch_single_ray_guides!(film, scene, guide_camera; has_infinite_lights)
         guides!()
         OIDNRunner.prepare_denoise!(denoiser, filtered, film.framebuffer, film.albedo, film.normal;
                                    clean_aux=true)
@@ -64,9 +71,7 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
             sample!()
         end
         image = frame!(c, pixels!(true); channels=4, samples=4)
-        Hikari.clear!(integrator)  # Compile both accumulator fills up front.
-        Mantle.flush!(device)
-
+        # The first four samples stay live in the browser until the camera moves.
         marker = length(c.steps) + 1
         push!(c.steps, (; name="camera", args=nothing))
         reset = length(c.steps)
@@ -95,13 +100,14 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
         denoise = length(c.steps)
         frame!(c, pixels!(true); channels=4)
         c.steps[marker] = (; name="camera", args=(; reset, sample, guides, preview, denoise,
-            last=length(c.steps), matrices, eye=Tuple(eye), target=Tuple(target), fov, min_eye_radius))
+            last=length(c.steps), matrices, eye=Tuple(eye), target=Tuple(target), fov,
+            min_eye_radius, camera_exclusion_box, initial_samples=4))
         @assert all(step -> step.name in ("submit", "replay", "finish", "readBuffer", "frame"),
                     @view c.steps[reset+1:end])
         return image
     finally
         close(integrator)
-        OIDNRunner.release!(denoiser)
+        denoiser === nothing || OIDNRunner.release!(denoiser)
         Hikari.free!(film)
     end
 end
