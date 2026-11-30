@@ -459,7 +459,7 @@ uv run tools/dump_sam2_refs.py --nodes all --size <smaller>
 ```
 
 which is what that flag exists for. It needs a torch install and a SAM 2
-checkpoint that are not currently present in this tree — `dev/JuliaVision` has
+checkpoint that are not currently present in this tree — `dev/MantleToolbox.jl` has
 no `.venv` and torch resolves from a CUDA 12.8 index on an AMD card — so it is
 a deliberate ask rather than something to run unprompted. (An earlier version of
 this section named `tools/dump_refs.py`; that one is MatAnyone's.)

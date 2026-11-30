@@ -30,15 +30,16 @@ const GEN = joinpath(ROOT, "gen")
 # Same layout question as `make_artifacts.jl`: `tools/` may be symlinked into a
 # parent repo (ROOT is that parent) or live inside a plain checkout (ROOT is the
 # monorepo). Guessing wrong fails deep inside `bind_artifact!`.
-const PKGS = let nested = joinpath(ROOT, "dev", "JuliaVision")
-    isdir(joinpath(nested, "DNNKernels")) ? nested :
-    isdir(joinpath(ROOT, "DNNKernels"))   ? ROOT   :
-    error("cannot find the JuliaVision packages from $ROOT")
+const PKGS = let candidates = (joinpath(ROOT, "dev", "MantleToolbox.jl"),
+                            joinpath(ROOT, "dev", "JuliaVision"), ROOT)
+    index = findfirst(path -> isdir(joinpath(path, "DNNKernels")), candidates)
+    isnothing(index) && error("cannot find the MantleToolbox packages from $ROOT")
+    candidates[index]
 end
 
 """GitHub release the tarballs are attached to. One tag for all of them, since
 they are versioned together by the exporter that produced them."""
-const REPO = "SimonDanisch/JuliaVision"
+const REPO = "SimonDanisch/MantleToolbox.jl"
 const TAG = "assets-v1"
 
 """

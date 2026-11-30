@@ -1,6 +1,6 @@
 # OIDNRunner
 
-Native JuliaVision/Mantle inference for Intel Open Image Denoise **v2.5.1**.
+Native MantleToolbox/Mantle inference for Intel Open Image Denoise **v2.5.1**.
 This is an independent Apache-2.0 port using the official, unmodified weights.
 There is no OIDN C/C++ library in the inference path; the released CPU library
 is used only to generate test references.

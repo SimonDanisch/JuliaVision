@@ -25,7 +25,7 @@ that happens to threshold the same way.
 
 using DNNKernels, KernelAbstractions, Lava, Mantle, Statistics, Printf
 # `SAM2`, `encode`, `decode` and `prompt` moved from DNNKernels to SAM2Runner
-# (JuliaVision `5b59cd7`, "the model drivers leave the kernel library"). They are
+# (MantleToolbox `5b59cd7`, "the model drivers leave the kernel library"). They are
 # model code, not kernels. Imported from there and not from `DNNKernels`, where
 # the binding exists undefined and fails with `UndefVarError` at first use.
 using SAM2Runner: sam2model, sam2refs, encode, decode, prompt, ready

@@ -16,13 +16,13 @@ comparisons only from the desktop (`plans/GUARDRAILS.md` §6).
 | repo | branch | commit |
 |---|---|---|
 | `dev/Lava` | `sd/nvidia` | `e5e17ef82496d79d7d801a0babf1ae8cc30ebd27` |
-| `dev/JuliaVision` | `sd/portability` (off `main`) | `c3512c46828dc0d67344ff695f075dfc30336571` |
+| `dev/MantleToolbox.jl` | `sd/portability` (off `main`) | `c3512c46828dc0d67344ff695f075dfc30336571` |
 
 Machine: AMD Ryzen AI MAX, Radeon 8060S (RADV STRIX_HALO), RDNA 3.5, 32 GB
 unified. Mesa 26.1.5, Vulkan 1.4.354, Julia 1.12.6.
 
 Environment is the workspace root, with `dev/Lava`,
-`dev/JuliaVision/DNNKernels` and `dev/JuliaVision/GPUFiltering` developed into
+`dev/MantleToolbox.jl/DNNKernels` and `dev/MantleToolbox.jl/GPUFiltering` developed into
 it. Note for anyone reproducing: Lava fails to *precompile* headless, because
 GLFW's `__init__` requires `DISPLAY`. That is not a device-creation failure and
 not a port problem; it happens before any Vulkan call. `DISPLAY`, `XAUTHORITY`
@@ -1075,7 +1075,7 @@ reproducer uses one, that is the first thing to instrument.
 
 ## 2026-08-02, Phase 3 — the first complete suite table on RDNA 3.5
 
-Rebased onto `dev/Lava` `sd/nvidia` @ `83235f0` and `dev/JuliaVision` main @
+Rebased onto `dev/Lava` `sd/nvidia` @ `83235f0` and `dev/MantleToolbox.jl` main @
 `dd72061`.
 
 ### The suite completes, and the crash was `vk_reset_device!` — confirmed here
@@ -1634,7 +1634,7 @@ a portability pass. The reproducer above is the thing to iterate against.
 
 ## 2026-08-03, Phase 3 continued — the `OpBitcast` family is closed
 
-Pinned at Lava `e6456c0` (rebased onto `sd/nvidia` `0903c6f`), JuliaVision
+Pinned at Lava `e6456c0` (rebased onto `sd/nvidia` `0903c6f`), MantleToolbox
 `07e33e7` (merged with `sd/kernels-refactor` `e89e694`).
 
 ### Suite: 23793 pass / 13 fail / 9 error, zero segfaults, zero `pCode-08737`

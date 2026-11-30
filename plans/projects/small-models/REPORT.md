@@ -720,7 +720,7 @@ of the day, not assembled from runs taken at different points:
 This morning none of them could run at all — no package declared a test target.
 
 **And the monorepo's own dev environment did not resolve.**
-`dev/JuliaVision/Project.toml` lists `Lava` in `[sources]` but not in `[deps]`,
+`dev/MantleToolbox.jl/Project.toml` lists `Lava` in `[sources]` but not in `[deps]`,
 which Pkg refuses outright: *"Sources for `Lava` not listed in `deps` or
 `extras`"*. So `Pkg.activate(".")` — the workflow written at the top of that very
 file — failed for anyone who tried it. Not my change (empty diff against
@@ -1560,7 +1560,7 @@ Both worktrees are clean — every diagnostic reverted, nothing speculative ship
 
 ### Localised: the faulting submit is an `addmm` GEMM, and GPU-AV says it is not an OOB
 
-*Re-verified against current upstream on 2026-08-03: Lava `328827f`, JuliaVision
+*Re-verified against current upstream on 2026-08-03: Lava `328827f`, MantleToolbox
 `main` merged in. Still `ERROR_DEVICE_LOST` at 96 x 128 — the localisation below
 was done on Lava `0903c6f` and survives the update.*
 

@@ -127,7 +127,7 @@ function hunyuan3d(; backend = Mantle.defaultbackend())
     # recording by the device's submission budget, so nothing here asks for it.
     load(dir, name, weights = nothing) = begin
         isfile(joinpath(dir, "$name.json")) || throw(ArgumentError(
-            "Hunyuan3D-2.1: $name.json is missing from the artifact at $dir, a packaging error (see JuliaVision's tools/README.md)."))
+            "Hunyuan3D-2.1: $name.json is missing from the artifact at $dir, a packaging error (see MantleToolbox's tools/README.md)."))
         w = weights === nothing ?
             readsafetensors(joinpath(dir, "weights.safetensors")) : weights
         Model(Dict(name => loadgraph(joinpath(dir, "$name.json"))), w; backend)

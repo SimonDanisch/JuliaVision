@@ -27,7 +27,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-SRC = Path("/sim/Programmieren/VideoEdit/dev/JuliaVision/DNNKernels/src")
+SRC = Path(__file__).resolve().parents[1] / "DNNKernels" / "src"
 GRAPHS = Path("/sim/Programmieren/VideoEdit/gen/graphs")
 
 VAL_RE = re.compile(r'::Val\{Symbol\("([^"]+)"\)\}')

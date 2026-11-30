@@ -1,11 +1,11 @@
 # Kernel library design review
 
-> Paths in this file — `dev/Lava`, `dev/JuliaVision`, `tools/`, `gen/` — are relative to the
+> Paths in this file — `dev/Lava`, `dev/MantleToolbox.jl`, `tools/`, `gen/` — are relative to the
 > **workspace root**: the untracked scratch directory that contains `dev/`. This file used to
 > live there; it moved into the repo so all three machines share one copy.
 
 
-A read of `dev/JuliaVision/DNNKernels` (5,371 lines of runtime + ~3,000 of kernel
+A read of `dev/MantleToolbox.jl/DNNKernels` (5,371 lines of runtime + ~3,000 of kernel
 sources) and the parts of `dev/Lava` it sits on, against the questions asked:
 cross-platform reach, interface cleanliness, usability, maintainability, use of
 dispatch and structs, hardcoding discipline, globals discipline, whether shape
@@ -736,7 +736,7 @@ EOF
 Commands used, so any number above can be re-derived:
 
 ```bash
-cd dev/JuliaVision/DNNKernels/src
+cd dev/MantleToolbox.jl/DNNKernels/src
 grep -rn "^const [A-Z_0-9]* = Ref" .                      # 34 toggles
 grep -rhn "Lava\.[a-zA-Z_!]*" -o . | sort | uniq -c       # 176 Lava refs
 grep -rn "_applicable\b" .                                # 4 predicates

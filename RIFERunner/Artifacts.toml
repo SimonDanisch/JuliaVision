@@ -4,4 +4,4 @@ lazy = true
 
     [[rife.download]]
     sha256 = "5f9c2bd47f5056aca743fa33086bbe8360558d5cfb70eebd8cc4953a89da2b91"
-    url = "https://github.com/SimonDanisch/JuliaVision/releases/download/assets-v1/rife.tar.gz"
+    url = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/assets-v1/rife.tar.gz"

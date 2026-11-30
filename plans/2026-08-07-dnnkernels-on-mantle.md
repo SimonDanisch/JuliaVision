@@ -5,12 +5,12 @@ in the original sketch existed to keep the DNN from being migrated twice, and
 once `Update`'s rename stopped being a blocker (see "The rename question,
 settled" below) there is nothing left for the ordering to protect.
 
-Two packages change: `dev/Mantle` and `dev/JuliaVision/DNNKernels`.
+Two packages change: `dev/Mantle` and `dev/MantleToolbox.jl/DNNKernels`.
 
 ## Step 0 — environment, before any code
 
 `Manifest.toml:2196` resolves Mantle to `/sim/Programmieren/VulkanDev/dev/Mantle`
-while Lava (`dev/Lava`) and DNNKernels (`dev/JuliaVision/DNNKernels`) resolve
+while Lava (`dev/Lava`) and DNNKernels (`dev/MantleToolbox.jl/DNNKernels`) resolve
 inside MantleDev. The two Mantle checkouts are byte-identical at `eae07f2` today,
 so nothing is wrong yet — but an edit to `dev/Mantle` does not load, and the
 first hour of this project would otherwise be spent wondering why.

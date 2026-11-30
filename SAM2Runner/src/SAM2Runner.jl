@@ -131,7 +131,7 @@ function sam2graph(name::AbstractString)
     dir = assetdir()
     p = joinpath(dir, "$name.json")
     isfile(p) || throw(ArgumentError(
-        "SAM 2: graph `$name` ($p) is missing from the `sam2-large` artifact, a packaging error (see JuliaVision's tools/README.md)."))
+        "SAM 2: graph `$name` ($p) is missing from the `sam2-large` artifact, a packaging error (see MantleToolbox's tools/README.md)."))
     return loadgraph(p)
 end
 
@@ -316,7 +316,7 @@ function defaultmodel(; backend = nothing, device = nothing)
     m === nothing || return m::SAM2
     dir = assetdir()
     isfile(joinpath(dir, "weights.safetensors")) || throw(ArgumentError(
-        "SAM 2.1: weights.safetensors ($dir) is missing from the `sam2-large` artifact, a packaging error (see JuliaVision's tools/README.md)."))
+        "SAM 2.1: weights.safetensors ($dir) is missing from the `sam2-large` artifact, a packaging error (see MantleToolbox's tools/README.md)."))
     m = sam2model(; backend, device)
     DEFAULT_MODEL[] = m
     return m

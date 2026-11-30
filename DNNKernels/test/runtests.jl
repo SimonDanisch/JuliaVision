@@ -15,7 +15,7 @@ Two precisions, because they answer different questions:
             ~1e-6 instead of ~1e-3, so a real bug stands out by orders of
             magnitude. This is the one that localises a fault.
 
-    julia --project=. dev/JuliaVision/DNNKernels/test/runtests.jl
+    julia --project=. dev/MantleToolbox.jl/DNNKernels/test/runtests.jl
 
 Regenerate with:
     uv run tools/export_graphs.py --precision autocast

@@ -36,7 +36,7 @@ using Test, Mantle, DNNKernels
 # about. Under a project that pins Mantle to a git rev this is the depot copy
 # and not `dev/Mantle`, so every assertion below reports the directory it read:
 # a pass against a stale checkout has to be visible as one.
-# …/JuliaVision: every package in this tree, walked by the two testsets that
+# …/MantleToolbox: every package in this tree, walked by the two testsets that
 # scan the whole repository rather than just the DNN library.
 const RUNNERS = dirname(dirname(@__DIR__))
 

@@ -21,7 +21,7 @@ encoder has a dead `repeat_1`. `dropdead` is the one pass of the driver's that
 needs no weights, which is why it is the one this file can run.
 
 Run standalone:
-    julia --project=. dev/JuliaVision/DNNKernels/test/test_plan.jl
+    julia --project=. dev/MantleToolbox.jl/DNNKernels/test/test_plan.jl
 """
 
 using Test

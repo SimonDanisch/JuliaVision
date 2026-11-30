@@ -1,4 +1,4 @@
-# JuliaVision
+# MantleToolbox.jl
 
 Neural networks and image kernels on the GPU, from Julia, through
 [Lava](https://github.com/SimonDanisch/Lava.jl) and Mantle: one SPIR-V module per
@@ -74,7 +74,7 @@ Not ported yet, each a package that loads and precompiles with nothing to run:
 | `ZImageRunner` | text to image, Z-Image-Turbo 6B | `group_norm`, a VAE decoder |
 | `QwenImageEditRunner` | instruction edits, Qwen-Image-Edit-2511 | 57 GB of weights; an int4 dequant in the GEMM epilogue |
 
-Four of these are audio models, and `JuliaVision` is not where a speech
+Four of these are audio models, and `MantleToolbox` is not where a speech
 recogniser belongs. Renaming is a separate job from porting.
 
 The repository itself has no LICENSE file yet. The pictures on this page start

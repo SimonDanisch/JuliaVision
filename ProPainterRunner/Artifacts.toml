@@ -4,4 +4,4 @@ lazy = true
 
     [[propainter-ckpt.download]]
     sha256 = "03ec9f20ac4e0e9d83fed97cf9f393374dc6b635fc88301fb04557d9994923ed"
-    url = "https://github.com/SimonDanisch/JuliaVision/releases/download/assets-v1/propainter-ckpt.tar.gz"
+    url = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/assets-v1/propainter-ckpt.tar.gz"

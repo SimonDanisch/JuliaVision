@@ -1,11 +1,11 @@
 # Kernels to port
 
-> Paths in this file — `dev/Lava`, `dev/JuliaVision`, `tools/`, `gen/` — are relative to the
+> Paths in this file — `dev/Lava`, `dev/MantleToolbox.jl`, `tools/`, `gen/` — are relative to the
 > **workspace root**: the untracked scratch directory that contains `dev/`. This file used to
 > live there; it moved into the repo so all three machines share one copy.
 
 
-Every kernel in `dev/JuliaVision/DNNKernels`, matched against the GPUMODE
+Every kernel in `dev/MantleToolbox.jl/DNNKernels`, matched against the GPUMODE
 kernelbot corpus (`kernelbot.md`), with a verdict on whether a faster
 implementation exists there that we could port.
 

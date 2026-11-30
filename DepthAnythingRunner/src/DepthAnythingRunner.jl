@@ -84,7 +84,7 @@ function depthanythinggraph()
     dir = assetdir()
     p = joinpath(dir, "depthanything.json")
     isfile(p) || throw(ArgumentError(
-        "Depth Anything V2 Small: $p is missing from the `depthanything` artifact, a packaging error (see JuliaVision's tools/README.md)."))
+        "Depth Anything V2 Small: $p is missing from the `depthanything` artifact, a packaging error (see MantleToolbox's tools/README.md)."))
     return loadgraph(p)
 end
 
@@ -165,7 +165,7 @@ Load the model. Separate from [`depthmap!`](@ref) so the workload can build it i
 function depthanything(; backend = Mantle.defaultbackend())
     dir = assetdir()
     ready() || throw(ArgumentError(
-        "Depth Anything V2 Small: the `depthanything` artifact at $dir is incomplete, a packaging error (see JuliaVision's tools/README.md)."))
+        "Depth Anything V2 Small: the `depthanything` artifact at $dir is incomplete, a packaging error (see MantleToolbox's tools/README.md)."))
     model = Model(Dict("depthanything" => depthanythinggraph()),
                   depthanythingweights(); backend)
     graph = model.graphs["depthanything"]

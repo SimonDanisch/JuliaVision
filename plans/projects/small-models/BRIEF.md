@@ -1,6 +1,6 @@
 # small-models
 
-**Machine** NVIDIA laptop (RTX 3070, 8 GB) · **Repo** `dev/JuliaVision` @ `sd/small-models`
+**Machine** NVIDIA laptop (RTX 3070, 8 GB) · **Repo** `dev/MantleToolbox.jl` @ `sd/small-models`
 **Read first** `plans/models-to-port.md` for each model's section, then `plans/GUARDRAILS.md`.
 
 Three ports that need **no new runtime ops**, so they are bring-up rather than

@@ -46,7 +46,7 @@ function pack_indextts25(generated::AbstractString; tag::String = "indextts25-v1
         filesize(pending) < 2^31 || error("release asset exceeds 2 GiB: $name")
         digest = bytes2hex(open(sha256, pending))
         mv(pending, tarball; force = true)
-        url = "https://github.com/SimonDanisch/JuliaVision/releases/download/$tag/$name.tar.gz"
+        url = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/$tag/$name.tar.gz"
         bind_artifact!(toml, name, hash; lazy = true, force = true, download_info = [(url, digest)])
         push!(names, name)
         println(name, " ", hash, " ", round(filesize(tarball) / 2^20; digits = 1), " MiB")
@@ -144,6 +144,6 @@ function pack_indextts25(generated::AbstractString; tag::String = "indextts25-v1
     end
     finish("indextts25-refs", hash)
     println("Ready to upload:")
-    println("gh release upload $tag ", join((joinpath(archives, "$name.tar.gz") for name in names), " "), " --repo SimonDanisch/JuliaVision")
+    println("gh release upload $tag ", join((joinpath(archives, "$name.tar.gz") for name in names), " "), " --repo SimonDanisch/MantleToolbox.jl")
     return names
 end

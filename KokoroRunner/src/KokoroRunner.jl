@@ -119,7 +119,7 @@ end
 function Kokoro(; backend = Mantle.defaultbackend())
     dir = assetdir()
     ready() || throw(ArgumentError(
-        "Kokoro: the `kokoro` artifact at $dir is incomplete, a packaging error (see JuliaVision's tools/README.md)."))
+        "Kokoro: the `kokoro` artifact at $dir is incomplete, a packaging error (see MantleToolbox's tools/README.md)."))
     # The VOCODER's 794 ops as ONE submission outrun the driver's timeout once
     # an utterance is long enough: at 323 frames RADV cancels the command stream
     # ("The CS has been cancelled because the context is lost. This context is

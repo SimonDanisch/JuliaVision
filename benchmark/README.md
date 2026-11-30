@@ -10,9 +10,9 @@ julia --project=../.. benchmark/suite.jl --no-torch       # this tree only
 julia --project=../.. benchmark/suite.jl --compare results/latest.json
 ```
 
-`--project` is the **repo root**, not `JuliaVision`: the runners and
+`--project` is the **repo root**, not `MantleToolbox`: the runners and
 `BenchmarkTools` are both resolvable there, and adding BenchmarkTools to
-JuliaVision's own Project would be a dependency added for a benchmark.
+MantleToolbox's own Project would be a dependency added for a benchmark.
 
 ## The files
 
@@ -112,8 +112,8 @@ The project's own `.venv` is a **CUDA** wheel (`+cu128`) and
 time anything. `torch.sh` runs a ROCm interpreter instead:
 
 ```
-JULIAVISION_TORCH_PYTHON    default ../tmp/baseline/.venv/bin/python
-JULIAVISION_TORCH_PRELOAD   default the system ROCm HSA + HIP pair
+MANTLETOOLBOX_TORCH_PYTHON    default ../tmp/baseline/.venv/bin/python
+MANTLETOOLBOX_TORCH_PRELOAD   default the system ROCm HSA + HIP pair
 ```
 
 The preload is not optional: the ROCm wheel bundles its own runtime, that one
@@ -129,7 +129,7 @@ tmp/baseline/.venv/bin/pip install --index-url https://download.pytorch.org/whl/
 # plus whatever a given model's setup imports: transformers, kokoro, hydra-core, …
 ```
 
-or point `JULIAVISION_TORCH_PYTHON` at an interpreter that already has a
+or point `MANTLETOOLBOX_TORCH_PYTHON` at an interpreter that already has a
 GPU-visible torch. `suite.jl` reports the failure and prints our own times
 without a denominator rather than pretending the comparison happened.
 

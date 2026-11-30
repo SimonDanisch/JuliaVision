@@ -315,7 +315,7 @@ cooperative matrices, flash attention on, all layers on the GPU. Its Q8_0
 checkpoint comes from the same source model, but block quantization differs from
 Horizon's per-channel int8, so this is not a bit-identical weight comparison.
 
-Assets are on the internal NVMe at `VulkanDev/gen`; JuliaVision's `gen` link
+Assets are on the internal NVMe at `VulkanDev/gen`; MantleToolbox's `gen` link
 points at `../../gen`. No USB assets are needed.
 
 ## Reproduction
@@ -325,8 +325,8 @@ In `bt_julia_eval`, from the VulkanDev workspace, model first in a fresh session
 ```julia
 using HorizonRunner, DNNKernels, Mantle, Statistics
 BH = horizon32b(dir="gen/graphs/horizon32b")
-include("dev/JuliaVision/tools/bench_horizon_buckets.jl")
-include("dev/JuliaVision/tools/bench_horizon_sequences.jl")
+include("dev/MantleToolbox.jl/tools/bench_horizon_buckets.jl")
+include("dev/MantleToolbox.jl/tools/bench_horizon_sequences.jl")
 bench_horizon_buckets(BH; prompts=(16,32,64,128,256,512), depths=())
 bench_horizon_sequences(BH; depths=(0,96,480,2016,4064))
 bench_horizon_longprompt(BH; prompts=(1024,2048,4096))     # past the bucket
@@ -340,17 +340,17 @@ Correctness, and the tools that produced the tables above:
 ```julia
 using Serialization
 bucket_horizon = BH
-include("dev/JuliaVision/tools/check_horizon_buckets.jl")           # token-exact
+include("dev/MantleToolbox.jl/tools/check_horizon_buckets.jl")           # token-exact
 REFG = deserialize("out/horizon-bench/unfused-prepared-graphs.jls")  # unfused graphs
-include("dev/JuliaVision/tools/check_horizon_optimized_prefill.jl")
+include("dev/MantleToolbox.jl/tools/check_horizon_optimized_prefill.jl")
 check_horizon_optimized_prefill(BH, REFG; tokens=128)
-include("dev/JuliaVision/tools/check_horizon_chunked_prefill.jl")    # past the bucket
+include("dev/MantleToolbox.jl/tools/check_horizon_chunked_prefill.jl")    # past the bucket
 check_horizon_chunked_prefill(BH, REFG; tokens=1536, maxnew=8)
-include("dev/JuliaVision/tools/compare_prefill_routes.jl")           # staged vs flash
+include("dev/MantleToolbox.jl/tools/compare_prefill_routes.jl")           # staged vs flash
 compare_prefill_routes(BH, REFG; tokens=256)
-include("dev/JuliaVision/tools/attribute_prefill_ops.jl")            # where time goes
+include("dev/MantleToolbox.jl/tools/attribute_prefill_ops.jl")            # where time goes
 attribute_prefill_ops(BH, 128)
-include("dev/JuliaVision/tools/bench_q8_tiles.jl")                   # no weights needed
+include("dev/MantleToolbox.jl/tools/bench_q8_tiles.jl")                   # no weights needed
 bench_q8_tiles(Mantle.LavaBackend())
 ```
 

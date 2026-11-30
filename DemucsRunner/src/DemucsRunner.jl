@@ -69,7 +69,7 @@ function demucsgraph()
     dir = assetdir()
     p = joinpath(dir, "demucs.json")
     isfile(p) || throw(ArgumentError(
-        "Demucs v4 (htdemucs): $p is missing; the model has no published artifact yet (see JuliaVision's tools/README.md)."))
+        "Demucs v4 (htdemucs): $p is missing; the model has no published artifact yet (see MantleToolbox's tools/README.md)."))
     return loadgraph(p)
 end
 

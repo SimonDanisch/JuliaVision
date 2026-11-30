@@ -48,7 +48,7 @@ cpu = Bonsai2(device=Mantle.Device("lavapipe"), context=256)
 ```
 
 `Bonsai2()` resolves the official PTQ1 GGUF from four lazy Julia
-artifacts attached to JuliaVision's `assets-v1` release. Four parts are required
+artifacts attached to MantleToolbox's `assets-v1` release. Four parts are required
 because the 5.95 GB checkpoint exceeds GitHub's 2 GiB per-asset limit. On first
 use BonsaiRunner downloads and verifies each part, assembles the original GGUF
 in its Scratch.jl cache, and verifies the upstream SHA-256. Allow about 12 GB of
@@ -84,7 +84,7 @@ to change the allocation granularity or `context=...` to impose a smaller cap.
 From the workspace environment containing BonsaiRunner and JSON3:
 
 ```sh
-python3 dev/JuliaVision/tools/bonsai_server.py --project /path/to/VulkanDev
+python3 dev/MantleToolbox.jl/tools/bonsai_server.py --project /path/to/VulkanDev
 ```
 
 The server reuses the artifact checkpoint, loads it once, warms the GPU paths,
