@@ -182,7 +182,8 @@ struct FluxEncoder{M,E<:AbstractMatrix{UInt16}}
     backend::Any
 end
 
-function FluxEncoder(a::Assets; backend = Mantle.defaultbackend(), quantize::Bool = false)
+function FluxEncoder(a::Assets; backend = Mantle.defaultbackend(), quantize::Bool = false,
+                     quantcache::Union{Nothing,AbstractString} = nothing)
     cfg = config(a, "text_encoder")
     hidden, headdim, theta = Int(cfg["hidden_size"]), Int(cfg["head_dim"]), Float64(cfg["rope_theta"])
     tokenizer = QwenTokenizer(joinpath(a.snapshot, "tokenizer"))
@@ -193,7 +194,7 @@ function FluxEncoder(a::Assets; backend = Mantle.defaultbackend(), quantize::Boo
     filter!(kv -> startswith(first(kv), "model.layers."), weights)
     cos, sin = qwen3rope(TEXT_TOKENS, headdim, theta)
     graph = loadgraph(graphpath(a, "encoder"))
-    model = Model(Dict("fluxklein_encoder" => graph), weights; backend, quantize)
+    model = Model(Dict("fluxklein_encoder" => graph), weights; backend, quantize, quantcache)
     return FluxEncoder(model, tokenizer, embed, cos, sin, backend)
 end
 
@@ -270,11 +271,12 @@ struct FluxTransformer{M}
     backend::Any
 end
 
-function FluxTransformer(a::Assets; backend = Mantle.defaultbackend(), quantize::Bool = false)
+function FluxTransformer(a::Assets; backend = Mantle.defaultbackend(), quantize::Bool = false,
+                         quantcache::Union{Nothing,AbstractString} = nothing)
     cfg = config(a, "transformer")
     graph = loadgraph(graphpath(a, "transformer"))
     weights = checkpoint(a, "transformer", Float16; rename = k -> "model." * k)
-    model = Model(Dict("fluxklein_transformer" => graph), weights; backend, quantize)
+    model = Model(Dict("fluxklein_transformer" => graph), weights; backend, quantize, quantcache)
     return FluxTransformer(model, Int(cfg["in_channels"]), Tuple(Int.(cfg["axes_dims_rope"])), Float64(cfg["rope_theta"]), backend)
 end
 
@@ -590,7 +592,7 @@ function groupindices(key, xs)
 end
 
 """
-    generate(jobs::AbstractVector{FluxJob}; steps = 4, variant = "4B", quantize = false,
+    generate(jobs::AbstractVector{FluxJob}; steps = 4, variant = "4B", quantize = false, quantcache = nothing,
              backend = Mantle.defaultbackend()) -> Vector{Array{Float32,3}}
 
 Every job's picture, `(width, height, 3)` in [0, 1], with each component built
@@ -606,10 +608,16 @@ shape and a group's plans are freed before the next.
 `quantize` stores the encoder's and the transformer's matmul weights as int8
 with a per-channel scale (`DNNKernels.Model`), which is what puts the 9B's 17 GB
 transformer on a 20 GB card with room to run.
+With `quantize=true`, `quantcache` can name a directory for the packed weights.
+Populate it once on any backend and reuse it to upload INT8 weights directly.
+Use a separate directory for each checkpoint and graph export.
 """
 function generate(jobs::AbstractVector{FluxJob}; steps::Integer = 4, variant::AbstractString = "4B",
-                  backend = Mantle.defaultbackend(), a::Assets = assets(variant), quantize::Bool = false)
-    enc = FluxEncoder(a; backend, quantize)
+                  backend = Mantle.defaultbackend(), a::Assets = assets(variant), quantize::Bool = false,
+                  quantcache::Union{Nothing,AbstractString} = nothing)
+    encache = quantcache === nothing ? nothing : joinpath(quantcache, "encoder")
+    trcache = quantcache === nothing ? nothing : joinpath(quantcache, "transformer")
+    enc = FluxEncoder(a; backend, quantize, quantcache=encache)
     prompts = Dict(p => encodeprompt(enc, p) for p in unique(j.prompt for j in jobs))
     release!(enc.model)
 
@@ -621,7 +629,7 @@ function generate(jobs::AbstractVector{FluxJob}; steps::Integer = 4, variant::Ab
         releaseplans!(vae.model)
     end
 
-    tr = FluxTransformer(a; backend, quantize)
+    tr = FluxTransformer(a; backend, quantize, quantcache=trcache)
     latents = Vector{Array{Float16,3}}(undef, length(jobs))
     for group in groupindices(j -> (j.width, j.height, refs[j.references].grids), jobs)
         for i in group
