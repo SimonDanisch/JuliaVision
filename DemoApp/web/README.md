@@ -8,8 +8,9 @@ double-click to restore the studio view. Moving the camera restarts sampling.
 Hikari displays the first sample while setting up OIDN. Once the view settles,
 OIDN filters the four-sample frame and updates every ten more samples until Stop.
 Each demo has one Start/Stop button. Starting another demo keeps the current
-output visible and releases the previous demo's GPU allocations. Starting it
-again runs from the beginning. The page shares one WebGPU device and Mantle's
+output visible and releases the previous demo's GPU allocations. Text and image
+generation offer Generate for another prompt while that model is active.
+Stopping and starting again creates a fresh session. The page shares one WebGPU device and Mantle's
 bounded pipeline cache across runs. It displays separate indicators for
 downloading files, compiling pipelines, and setting up the scene or model.
 
@@ -92,8 +93,11 @@ loader. The browser verifies the checksum and caches the result on first use.
 FLUX.2-klein 4B takes a text prompt and generates a 256 × 256 image in four
 steps. The browser replays the Mantle text encoder, denoiser, and VAE and uses
 the same noise seed for each prompt. The export needs a Chromium WebGPU adapter
-with Float16 shaders, four 1.5 GiB storage bindings, and capacity for the 6 GiB
-heap. The packed weight files stay outside the Git repository and Pages archive.
+with Float16 shaders and 1.5 GiB storage bindings. FLUX tries a 9 GiB layout
+that keeps all three models on the GPU between prompts. If that allocation
+fails, FLUX uses a 6 GiB layout that loads the models in sequence. Both use the
+same weights and precision. The packed weight files stay outside the Git
+repository and Pages archive.
 
 The build selects the same lazy 4B INT8 artifacts as
 `FluxKleinRunner.generate(prompt; precision=:int8)`. Those artifacts include

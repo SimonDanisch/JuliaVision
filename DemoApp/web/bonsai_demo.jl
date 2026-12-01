@@ -21,9 +21,12 @@ function export_bonsai(root; weights_url=nothing)
                    portable_compute=false, weight_ranges, weights_url) do capture, device
         model = BonsaiRunner.Bonsai2(checkpoint.path; device, context)
         try
+            Mantle.flush!(device)
+            session_start = length(capture.steps) + 1
             session = BonsaiRunner.session(model)
             try
                 Mantle.flush!(device)
+                reset = prompt_reset_steps(capture, session_start)
                 mark = length(capture.steps) + 1
                 push!(capture.steps, (; name="text", args=nothing))
                 start = length(capture.steps)
@@ -41,7 +44,7 @@ function export_bonsai(root; weights_url=nothing)
                     added_tokens=[(; content, id, special=true) for (content, id) in model.tokenizer.special],
                     normalize=false)
                 capture.steps[mark] = (; name="text", args=(;
-                    start, position, last=length(capture.steps), context, eos=model.tokenizer.eos,
+                    start, position, reset, last=length(capture.steps), context, eos=model.tokenizer.eos,
                     tokenizer=asset(capture, codeunits(JSON3.write(tokenizer)), "json")))
                 requirements = (; maxComputeInvocationsPerWorkgroup=group, maxComputeWorkgroupSizeX=group)
                 return (; limits=requirements, subgroup=Int(model.caps.subgroup))

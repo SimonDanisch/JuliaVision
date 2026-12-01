@@ -73,6 +73,7 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
     if "flux-klein" in selected
         isdefined(@__MODULE__, :export_flux) || include(joinpath(@__DIR__, "flux_demo.jl"))
         Base.invokelatest(() -> export_flux(root))
+        Base.invokelatest(() -> export_flux(root; resident=true))
     end
     return export_page(root; selected)
 end

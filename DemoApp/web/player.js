@@ -632,7 +632,48 @@ async function runText(card, config, prompt, steps, loadStep, execute, signal) {
     showStatus(card, "Complete");
 }
 
-async function runDemo(card, stopSignal, retry = false) {
+function waitForPrompt(card, signal, readPrompt) {
+    signal.throwIfAborted();
+    const button = card.querySelector("[data-generate]");
+    const input = card.querySelector("[data-text-prompt]");
+    button.hidden = false;
+    button.disabled = false;
+    input.disabled = false;
+    let cleanup;
+    return new Promise((resolve, reject) => {
+        const stopped = () => reject(signal.reason);
+        const generate = () => {
+            try {
+                const prompt = readPrompt();
+                showStatus(card, "Reading prompt…", true);
+                resolve(prompt);
+            } catch (error) {
+                showStatus(card, error.message);
+            }
+        };
+        button.addEventListener("click", generate, { signal });
+        signal.addEventListener("abort", stopped, { once: true });
+        // A ready prompt gets a new listener on each generation.
+        cleanup = () => {
+            button.removeEventListener("click", generate);
+            signal.removeEventListener("abort", stopped);
+        };
+    }).finally(() => {
+        cleanup();
+        button.disabled = true;
+        input.disabled = true;
+    });
+}
+
+function readPromptText(card) {
+    const text = card.querySelector("[data-text-prompt]").value.trim();
+    if (!text) throw new Error("Enter a prompt.");
+    return text;
+}
+
+class ResidentHeapError extends Error {}
+
+async function runDemo(card, stopSignal, { manifest = card.dataset.manifest, notice = "Downloading demo…", resident = false } = {}) {
     const canvas = card.querySelector("canvas");
     const poster = card.querySelector("img");
     const compare = card.querySelector("[data-compare]");
@@ -647,26 +688,27 @@ async function runDemo(card, stopSignal, retry = false) {
     let abandonedGPU = false;
     const awaitGPU = operation => waitForGPU(operation, signal, () => { abandonedGPU = true; });
     try {
-        showStatus(card, retry ? "WebGPU device lost. Restarting…" : "Downloading demo…", true);
-        const response = await fetchDemoFile(new URL(card.dataset.manifest, root), { signal, cache: "no-cache" });
+        showStatus(card, notice, true);
+        const response = await fetchDemoFile(new URL(manifest, root), { signal, cache: "no-cache" });
         if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
         const capture = await response.json();
         if (capture.version !== 1) throw new Error("Unsupported demo export version");
         const textConfig = capture.steps.find(step => step.name === "text")?.args;
         const fluxConfig = capture.steps.find(step => step.name === "fluxConfig")?.args;
-        let textPrompt;
+        let textPrompt, readTextPrompt;
         if (textConfig) {
-            const prompt = card.querySelector("[data-text-prompt]").value;
-            if (!prompt.trim()) throw new Error("Enter a prompt to generate text.");
             const moduleURL = document.querySelector("[data-executor]").dataset.tokenizer;
             const [{ qwenTokenizer }, json] = await Promise.all([
                 import(new URL(moduleURL, root).href),
                 materialize(textConfig.tokenizer, signal, null, null, () => {})
             ]);
             const tokenizer = qwenTokenizer(JSON.parse(json));
-            const ids = tokenizer.prompt(prompt);
-            if (ids.length >= textConfig.context) throw new Error("Shorten the prompt to fit the model’s context.");
-            textPrompt = { tokenizer, ids };
+            readTextPrompt = () => {
+                const ids = tokenizer.prompt(readPromptText(card));
+                if (ids.length >= textConfig.context) throw new Error("Shorten the prompt to fit the model’s context.");
+                return { tokenizer, ids };
+            };
+            textPrompt = readTextPrompt();
         }
         if (file) bitmap = await createImageBitmap(file);
         webgpu = await executor();
@@ -696,19 +738,24 @@ async function runDemo(card, stopSignal, retry = false) {
             throw new Error(`This model requires ${requirements.subgroup}-lane WebGPU subgroups.`);
         }
         const repeatTo = capture.steps.findIndex(step => step.name === "repeat");
+        const fluxStart = capture.steps.findIndex(step => step.name === "fluxNext") + 1;
+        const fluxEnd = capture.steps.findLastIndex(step => step.name === "fluxNext");
+        const maskStart = capture.steps.findIndex(step => step.name === "prompt");
+        const maskEnd = capture.steps.findLastIndex(step => step.name === "masks") + 1;
         const cameraConfig = capture.steps.find(step => step.name === "camera")?.args;
-        const repeatFrom = cameraConfig?.reset ?? textConfig?.start ?? capture.steps[repeatTo]?.args.start ?? 0;
+        const repeatFrom = cameraConfig?.reset ?? textConfig?.start ??
+            (maskStart >= 0 ? maskStart : fluxStart || (capture.steps[repeatTo]?.args.start ?? 0));
         // SAM 2's image predictor resizes to a square. Its normalized clicks
         // and mask output cover the entire source image, even for wide uploads.
         const inputRect = masks ? (_, width, height) => [0, 0, width, height] : imageFit;
         const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom,
-            cameraConfig?.last ?? textConfig?.last ?? repeatTo, inputRect);
+            cameraConfig?.last ?? textConfig?.last ?? (maskEnd || (fluxStart ? fluxEnd : repeatTo)), inputRect);
         const settingUp = cameraConfig ? "Setting up scene…" : "Setting up model…";
         const downloading = kind => showStatus(card,
-            kind === "weights" ? "Downloading model weights…" : "Downloading shaders and data…", true);
+            kind === "weights" ? "Loading model weights…" : "Loading shaders and data…", true);
         showStatus(card, settingUp, true);
         let lastRead, lastSamples, camera, sampleOffset = 0;
-        let flux, fluxStatus;
+        let flux, fluxStatus, prepareFluxPrompt;
         let hasFrame = false;
         const points = [];
         let selectedPoints, prompt, scores;
@@ -747,15 +794,23 @@ async function runDemo(card, stopSignal, retry = false) {
             signal.throwIfAborted();
             const step = capture.steps[index];
             if (step.name === "fluxConfig") {
-                const text = card.querySelector("[data-text-prompt]").value.trim();
-                if (!text) throw new Error("Enter a prompt to generate an image.");
                 const { tokenizer, fluxModule } = document.querySelector("[data-executor]").dataset;
                 const load = value => materialize(value, signal, null, null, downloading);
                 const [{ qwenTokenizer }, { fluxInputs }, json] = await Promise.all([
                     import(new URL(tokenizer, root).href), import(new URL(fluxModule, root).href),
                     load(fluxConfig.tokenizer),
                 ]);
-                flux = await fluxInputs(fluxConfig, text, qwenTokenizer(JSON.parse(json)), load, float16);
+                const tokens = qwenTokenizer(JSON.parse(json));
+                prepareFluxPrompt = text => fluxInputs(fluxConfig, text, tokens, load, float16);
+                flux = await prepareFluxPrompt(readPromptText(card));
+                continue;
+            }
+            if (step.name === "fluxNext") {
+                showStatus(card, "Complete");
+                const next = await waitForPrompt(card, signal, () => readPromptText(card));
+                flux = await prepareFluxPrompt(next);
+                fluxStatus = undefined;
+                index = fluxStart - 1;
                 continue;
             }
             if (step.name === "fluxStatus") {
@@ -782,8 +837,16 @@ async function runDemo(card, stopSignal, retry = false) {
                 return;
             }
             if (step.name === "text") {
-                await runText(card, textConfig, textPrompt, capture.steps, loadStep, execute, signal);
-                return;
+                const reset = await Promise.all((textConfig.reset ?? []).map(async i => {
+                    const command = capture.steps[i];
+                    return [command, await materialize(command.args, signal, null, null, () => {})];
+                }));
+                for (;;) {
+                    await runText(card, textConfig, textPrompt, capture.steps, loadStep, execute, signal);
+                    if (!textConfig.reset) return;
+                    textPrompt = await waitForPrompt(card, signal, readTextPrompt);
+                    for (const [command, args] of reset) await execute(command, args);
+                }
             }
             if (step.name === "prompt") {
                 phase = "waiting for a click";
@@ -863,6 +926,7 @@ async function runDemo(card, stopSignal, retry = false) {
                 if (fluxStatus) showStatus(card, fluxStatus, true);
             }
             lastRead = await execute(step, args) ?? lastRead;
+            if (resident && step.name === "createHeaps") await awaitGPU(webgpu.finish(id));
             if (index % 16 === 15) await yieldToPage();
         }
         signal.throwIfAborted();
@@ -880,6 +944,7 @@ async function runDemo(card, stopSignal, retry = false) {
             lost.abort(new WebGPUDeviceLost(`WebGPU device lost during ${phase}. ${error.message}`));
             signal.throwIfAborted();
         }
+        if (resident && phase === "createHeaps") throw new ResidentHeapError(error.message);
         throw error;
     } finally {
         cleanup.abort();
@@ -897,6 +962,32 @@ async function runDemo(card, stopSignal, retry = false) {
             }
             unwatchDevice?.();
             webgpu.close(id, !lost.signal.aborted && !abandonedGPU);
+        }
+    }
+}
+
+async function runSelectedDemo(card, signal) {
+    let resident = card.dataset.residentManifest;
+    let notice;
+    let recovered = false;
+    for (;;) {
+        try {
+            await runDemo(card, signal, { manifest: resident || card.dataset.manifest, resident: !!resident, notice });
+            if (card.id !== "flux-klein") return;
+            await waitForPrompt(card, signal, () => readPromptText(card));
+            notice = undefined;
+        } catch (error) {
+            signal.throwIfAborted();
+            if (resident && (error instanceof WebGPUDeviceLost || error instanceof ResidentHeapError ||
+                /out[ -]?of[ -]?memory|allocation failed|failed to allocate|could not allocate|unable to allocate|no webgpu adapter could run/i.test(error.message))) {
+                resident = "";
+                notice = "GPU memory is limited. Using staged FLUX…";
+            } else if (error instanceof WebGPUDeviceLost && !recovered) {
+                recovered = true;
+                notice = "WebGPU device lost. Restarting…";
+            } else {
+                throw error;
+            }
         }
     }
 }
@@ -966,6 +1057,10 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         if (upload) upload.disabled = value;
         if (picker) picker.disabled = value;
         if (textPrompt) textPrompt.disabled = value;
+        if (!value) {
+            const generate = card.querySelector("[data-generate]");
+            if (generate) generate.hidden = true;
+        }
     }
     toggle.addEventListener("click", () => {
         if (active?.card === card) {
@@ -984,12 +1079,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
             try {
                 controller.signal.throwIfAborted();
                 running = request;
-                try {
-                    await runDemo(card, controller.signal);
-                } catch (error) {
-                    if (!(error instanceof WebGPUDeviceLost) || controller.signal.aborted) throw error;
-                    await runDemo(card, controller.signal, true);
-                }
+                await runSelectedDemo(card, controller.signal);
             } catch (error) {
                 if (active?.card !== card || active === request) {
                     showStatus(card, controller.signal.aborted ? controller.signal.reason : error.message);

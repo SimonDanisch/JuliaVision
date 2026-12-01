@@ -165,6 +165,12 @@ function upload_step!(c, device, destination, data)
     return upload
 end
 
+function prompt_reset_steps(capture, session_start)
+    # Session construction initializes mutable state after the model has uploaded its weights.
+    # The browser can replay just those submissions using the existing pipeline and buffers.
+    return [i - 1 for i in session_start:length(capture.steps) if capture.steps[i].name == "submit"]
+end
+
 function input!(c, device, destination, image; channels=3, xfirst=false)
     upload = upload_step!(c, device, destination, image)
     height, width = image_size(image, xfirst)

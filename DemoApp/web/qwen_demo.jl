@@ -46,9 +46,12 @@ function capture_qwen(root, checkpoint; weights_url=nothing)
             model = qwen_web_weights(native, device)
             close(native)
             try
+                Mantle.flush!(device)
+                session_start = length(capture.steps) + 1
                 session = Q.session(model; capacity=QWEN_CONTEXT)
                 try
                     Mantle.flush!(device)
+                    reset = prompt_reset_steps(capture, session_start)
                     mark = length(capture.steps) + 1
                     push!(capture.steps, (; name="text", args=nothing))
                     start = length(capture.steps)
@@ -58,7 +61,7 @@ function capture_qwen(root, checkpoint; weights_url=nothing)
                     @assert 0 <= token < model.config.vocab_size
                     @assert last(capture.steps).name == "readBuffer"
                     capture.steps[mark] = (; name="text", args=(;
-                        start, last=length(capture.steps), context=QWEN_CONTEXT,
+                        start, reset, last=length(capture.steps), context=QWEN_CONTEXT,
                         eos=Int(model.config.eos_token_id),
                         tokenizer=asset(capture, read(joinpath(checkpoint, "tokenizer.json")), "json")))
                     cp(joinpath(checkpoint, "LICENSE"), joinpath(root, "qwen-license.txt"); force=true)

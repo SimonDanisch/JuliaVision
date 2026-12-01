@@ -56,6 +56,9 @@ end
 
 function card(demo)
     text = !isempty(demo.models)
+    flux = demo.id == FLUX_EXAMPLE.id
+    generate = text || flux ?
+        D.button("Generate"; type="button", hidden=true, disabled=true, Symbol("data-generate") => "") : nothing
     upload = demo.image_input ? D.label("Your image", D.input(; type="file", accept="image/*"), class="upload") : nothing
     camera = demo.id == "hikari"
     reset = camera ? D.button("Reset camera"; type="button", disabled=true, Symbol("data-camera-reset") => "") : nothing
@@ -104,12 +107,13 @@ function card(demo)
         D.p(demo.resources; class="resources", Symbol("data-resources") => ""),
         D.div(D.button("Start"; type="button", Symbol("data-toggle") => "",
                        Symbol("data-running") => "false"),
-              reset, scenes, models, source, upload, compare, choices; class="controls"),
+              generate, reset, scenes, models, source, upload, compare, choices; class="controls"),
         prompts,
         camera ? D.p("Drag to orbit · Right-drag or Shift-drag to pan · Scroll or pinch to zoom"; class="camera-help") : nothing,
         D.div(D.span(; class="spinner", hidden=true, Symbol("aria-hidden") => "true"),
               D.p("Ready"; role="status"); class="status");
-        class="demo", id=demo.id, Symbol("data-manifest") => demo.manifest)
+        class="demo", id=demo.id, Symbol("data-manifest") => demo.manifest,
+        Symbol("data-resident-manifest") => get(demo, :resident_manifest, ""))
 end
 
 function page(demos, executor_file, features)
@@ -146,6 +150,9 @@ end
 collect_assets!(assets, values::JSON3.Array) = foreach(child -> collect_assets!(assets, child), values)
 collect_assets!(assets, value) = nothing
 
+heap_mib(steps) = round(Int, sum(length(step.args[1]) * Int(step.args[2])
+    for step in steps if step.name == "createHeaps"; init=0) / (1 << 20))
+
 function resource_summary(root, manifest, steps)
     assets = Dict{String,JSON3.Object}()
     collect_assets!(assets, steps)
@@ -175,7 +182,6 @@ function resource_summary(root, manifest, steps)
         end
     end
     download += sum(values(archives); init=0)
-    heap = sum(length(step.args[1]) * Int(step.args[2]) for step in steps if step.name == "createHeaps"; init=0)
     mib = 1 << 20
     size = if download >= 1024mib
         "$(round(download / 1e9; digits=2)) GB"
@@ -185,7 +191,7 @@ function resource_summary(root, manifest, steps)
         "$(ceil(Int, download / 1024)) KiB"
     end
     shader_lines = lines < 1000 ? string(lines) : "$(round(Int, lines / 1000))k"
-    return "≈ $size first-run download · $shader_lines WGSL lines · $(round(Int, heap / mib)) MiB GPU heap"
+    return "≈ $size first-run download · $shader_lines WGSL lines · $(heap_mib(steps)) MiB GPU heap"
 end
 
 function capture_files(root, id; text=false)
@@ -241,7 +247,15 @@ function export_page(output; selected=nothing)
         capture = JSON3.read(read(joinpath(root, files.manifest)))
         config = only(step.args for step in capture.steps if step.name == "fluxConfig")
         haskey(config, :weight_downloads) && error("Rebuild the FLUX capture with a browser-readable weight URL")
-        push!(demos, (; FLUX_EXAMPLE..., files..., scenes=(), models=()))
+        resident_manifest = isfile(joinpath(root, "flux-klein-resident.json")) ? "flux-klein-resident.json" : ""
+        if !isempty(resident_manifest)
+            resident = JSON3.read(read(joinpath(root, resident_manifest)))
+            staged_heap = heap_mib(capture.steps)
+            resident_heap = heap_mib(resident.steps)
+            files = merge(files, (; resources=replace(files.resources, "$staged_heap MiB GPU heap" =>
+                                              "$(staged_heap)–$resident_heap MiB GPU heap")))
+        end
+        push!(demos, (; FLUX_EXAMPLE..., files..., scenes=(), models=(), resident_manifest))
     end
     features = sort!(unique!([feature for demo in demos for asset in (demo, demo.scenes..., demo.models...)
                              for feature in asset.features]))

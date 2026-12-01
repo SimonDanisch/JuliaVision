@@ -1,5 +1,5 @@
 using Bonito, ElectronCall, Mantle, Base64
-function smoke_flux(url, output; archives=false, profile_root=tempdir())
+function smoke_flux(url, output; archives=false, fallback=false, profile_root=tempdir())
     ext = Base.get_extension(Mantle, :MantleWebGPUExt)
     args = withenv("TMPDIR" => profile_root) do
         ext.electron_args()
@@ -14,12 +14,24 @@ function smoke_flux(url, output; archives=false, profile_root=tempdir())
             (() => {
                 const card = document.querySelector('[data-manifest="flux-klein.json"]');
                 const button = card.querySelector("[data-toggle]");
+                const generate = card.querySelector("[data-generate]");
                 const status = card.querySelector("[role=status]");
                 const prompt = card.querySelector("[data-text-prompt]");
                 const stages = new Set();
                 const fetchOriginal = window.fetch;
                 let weightRequests = 0;
                 const archiveURLs = new Set();
+                const createBuffer = GPUDevice.prototype.createBuffer;
+                let heaps = 0;
+                let injectAllocationFailure = false;
+                let allocationFailed = false;
+                GPUDevice.prototype.createBuffer = function (descriptor) {
+                    if (descriptor.size === 1610612736 && ++heaps === 5 && injectAllocationFailure) {
+                        allocationFailed = true;
+                        throw new Error("Out of memory (test)");
+                    }
+                    return createBuffer.call(this, descriptor);
+                };
                 window.fetch = (url, options) => {
                     if (String(url).endsWith(".tar.gz")) {
                         archiveURLs.add(String(url));
@@ -35,9 +47,13 @@ function smoke_flux(url, output; archives=false, profile_root=tempdir())
                     }
                 }).observe(status, { childList: true });
                 window.fluxTest = {
-                    button, status, prompt, stages, canvas: card.querySelector("canvas"),
+                    button, generate, status, prompt, stages, canvas: card.querySelector("canvas"),
+                    resident: !!card.dataset.residentManifest,
                     countWeights: () => weightRequests,
                     countArchives: () => archiveURLs.size,
+                    heapAllocations: () => heaps,
+                    allocationFailed: () => allocationFailed,
+                    failResidentAllocation: () => { heaps = 0; injectAllocationFailure = true; },
                     resetWeights: () => { weightRequests = 0; archiveURLs.clear(); },
                 };
                 return !card.querySelector('input[type="file"]');
@@ -53,8 +69,8 @@ function smoke_flux(url, output; archives=false, profile_root=tempdir())
         @assert timedwait(stopped, 15; pollint=0.1) == :ok status()
         @assert status() == "Stopped" status()
         evaluate("fluxTest.resetWeights(); true")
-        function generate()
-            start()
+        function generate(first_prompt=false)
+            first_prompt ? start() : evaluate("fluxTest.generate.click(); true")
             previous = ""
             result = timedwait(900; pollint=0.5) do
                 current = status()
@@ -63,19 +79,23 @@ function smoke_flux(url, output; archives=false, profile_root=tempdir())
                     flush(stdout)
                     previous = current
                 end
-                stopped()
+                stopped() || (current == "Complete" && evaluate("!fluxTest.generate.disabled"))
             end
             @assert result == :ok status()
             @assert status() == "Complete" status()
             @assert evaluate("!fluxTest.canvas.hidden && fluxTest.canvas.width === 256 && fluxTest.canvas.height === 256")
             return base64decode(evaluate("fluxTest.canvas.toDataURL('image/png').split(',')[1]"))
         end
-        first = generate()
+        first = generate(true)
+        heaps = evaluate("fluxTest.heapAllocations()")
         cold = evaluate("fluxTest.countWeights()")
         cold_archives = evaluate("fluxTest.countArchives()")
         evaluate("fluxTest.resetWeights(); true")
         evaluate("fluxTest.prompt.value = 'An aqua sailboat under an orange sky, flat vector illustration'; true")
         second = generate()
+        if evaluate("fluxTest.resident")
+            @assert evaluate("fluxTest.heapAllocations()") == heaps "A new prompt recreated the GPU heaps"
+        end
         warm = evaluate("fluxTest.countWeights()")
         @assert first != second "Changing the prompt left the generated image identical"
         @assert 0 < cold && warm < cold "The second prompt did not reuse cached weights"
@@ -88,6 +108,18 @@ function smoke_flux(url, output; archives=false, profile_root=tempdir())
         write(joinpath(output, "browser-fox.png"), first)
         write(joinpath(output, "browser-sailboat.png"), second)
         println("FLUX generated two distinct 256 × 256 images after an interrupted run. Weight requests were $cold on the first run and $warm on the second.")
+        start()
+        @assert timedwait(stopped, 15; pollint=0.1) == :ok status()
+        @assert status() == "Stopped" status()
+        if fallback
+            evaluate("fluxTest.failResidentAllocation(); true")
+            staged = generate(true)
+            @assert evaluate("fluxTest.allocationFailed() && fluxTest.heapAllocations() === 9")
+            @assert staged == second "The allocation fallback changed the rendered image"
+            start()
+            @assert timedwait(stopped, 15; pollint=0.1) == :ok status()
+            println("The staged FLUX capture completed after an injected allocation failure")
+        end
     finally
         try
             if app !== nothing
