@@ -37,15 +37,12 @@ function qwen_web_weights(native, device)
     end
 end
 
-function capture_qwen(root, checkpoint)
+function capture_qwen(root, checkpoint; weights_url=nothing)
     Q = Qwen35Experiment
     # The source checkpoint is read and quantized at build time.
     native = Q.loadmodel(checkpoint; quantize=:q4k, device=Mantle.Device())
-    capture = Capture(root)
     try
-        device = Mantle.webgpudevice(; memory=QWEN_MEMORY, max_heap_size=128<<20,
-            portable_compute=true, record_call=capture)
-        try
+        compile_runner(root, "qwen.json"; memory=QWEN_MEMORY, weights_url) do capture, device
             model = qwen_web_weights(native, device)
             close(native)
             try
@@ -65,16 +62,13 @@ function capture_qwen(root, checkpoint)
                         eos=Int(model.config.eos_token_id),
                         tokenizer=asset(capture, read(joinpath(checkpoint, "tokenizer.json")), "json")))
                     cp(joinpath(checkpoint, "LICENSE"), joinpath(root, "qwen-license.txt"); force=true)
-                    save_capture(capture, device, "qwen.json")
-                    @info "Captured Qwen text generation" token steps=length(capture.steps)
+                    return nothing
                 finally
                     close(session)
                 end
             finally
                 close(model)
             end
-        finally
-            Mantle.retire!(device)
         end
     finally
         close(native)

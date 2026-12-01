@@ -66,7 +66,7 @@ interactive SAM 2.1 directly in a browser. See the [demo build guide](DemoApp/we
 | [`BonsaiRunner`](BonsaiRunner/README.md) | Ternary Bonsai 2 27B: a language model in 1.58 bits | see upstream |
 | [`HorizonRunner`](HorizonRunner/README.md) | K2 Horizon 32B: Q4_K_M generation, graphs/tokenizer/weights as lazy artifacts | Apache-2.0 |
 | [`Trellis2Runner`](Trellis2Runner/README.md) | TRELLIS.2: image to textured mesh; ported, no published assets yet | see upstream |
-| [`FluxKleinRunner`](FluxKleinRunner/README.md) | FLUX.2-klein 4B and 9B: text to image and multi-reference editing in 4 steps; graphs exported locally, bf16 weights read from the Hugging Face checkpoint, int8 for the 9B | Apache-2.0 (4B); 9B weights are **non-commercial** |
+| [`FluxKleinRunner`](FluxKleinRunner/README.md) | FLUX.2-klein 4B and 9B text-to-image and multi-reference editing in 4 steps. Select the original checkpoint or the packed 4B INT8 artifacts. | Apache-2.0 (4B); 9B weights are **non-commercial** |
 
 Not ported yet, each a package that loads and precompiles with nothing to run:
 

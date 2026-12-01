@@ -86,16 +86,6 @@ function card(demo)
         D.button("Undo point"; type="button", Symbol("data-undo-point") => ""),
         D.button("Clear points"; type="button", Symbol("data-clear-points") => "");
         class="controls prompt-controls", hidden=true, Symbol("data-points") => "") : nothing
-    weights = if demo.id == FLUX_EXAMPLE.id && !isempty(demo.weight_downloads)
-        D.details(D.summary("Model weights"),
-            D.p("Download the parts once, then select them together to generate images."),
-            D.ol((D.li(D.a("Part $i"; href=part.url)) for (i, part) in enumerate(demo.weight_downloads))...),
-            D.div(D.label("Choose weights", D.input(; type="file", accept=".bin", multiple=true,
-                    Symbol("aria-label") => "Choose all FLUX model weight files",
-                    Symbol("data-flux-weights") => ""); class="upload"),
-                D.span("No files selected"; Symbol("data-weight-selection") => ""); class="controls");
-            open=true, class="model-files")
-    end
     content = if text
         D.div(D.label("Prompt", D.textarea("Why does the Moon look bigger near the horizon?";
             maxlength=512, rows=3, Symbol("data-text-prompt") => "")),
@@ -112,7 +102,6 @@ function card(demo)
                 maxlength=1024, rows=3, Symbol("data-text-prompt") => "")); class="text-demo") : nothing,
         content,
         D.p(demo.resources; class="resources", Symbol("data-resources") => ""),
-        weights,
         D.div(D.button("Start"; type="button", Symbol("data-toggle") => "",
                        Symbol("data-running") => "false"),
               reset, scenes, models, source, upload, compare, choices; class="controls"),
@@ -162,9 +151,20 @@ function resource_summary(root, manifest, steps)
     collect_assets!(assets, steps)
     download = filesize(joinpath(root, manifest))
     lines = 0
+    archives = Dict{String,Int}()
     for (file, asset) in assets
         path = joinpath(root, file)
-        download += haskey(asset, :range) ? Int(asset.range.size) : filesize(path)
+        if haskey(asset, :range)
+            archive = get(asset.range, :archive, nothing)
+            archive_bytes = archive === nothing ? nothing : get(archive, :download_size, nothing)
+            if archive_bytes === nothing
+                download += Int(asset.range.size)
+            else
+                archives[String(asset.range.url)] = Int(archive_bytes)
+            end
+        else
+            download += filesize(path)
+        end
         asset.encoding == "wgsl" || continue
         lines += if get(asset, :gzip, false)
             open(path) do io
@@ -174,6 +174,7 @@ function resource_summary(root, manifest, steps)
             countlines(path)
         end
     end
+    download += sum(values(archives); init=0)
     heap = sum(length(step.args[1]) * Int(step.args[2]) for step in steps if step.name == "createHeaps"; init=0)
     mib = 1 << 20
     size = if download >= 1024mib
@@ -239,8 +240,8 @@ function export_page(output; selected=nothing)
         files = capture_files(root, FLUX_EXAMPLE.id)
         capture = JSON3.read(read(joinpath(root, files.manifest)))
         config = only(step.args for step in capture.steps if step.name == "fluxConfig")
-        downloads = get(config, :weight_downloads, ())
-        push!(demos, (; FLUX_EXAMPLE..., files..., scenes=(), models=(), weight_downloads=downloads))
+        haskey(config, :weight_downloads) && error("Rebuild the FLUX capture with a browser-readable weight URL")
+        push!(demos, (; FLUX_EXAMPLE..., files..., scenes=(), models=()))
     end
     features = sort!(unique!([feature for demo in demos for asset in (demo, demo.scenes..., demo.models...)
                              for feature in asset.features]))

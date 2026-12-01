@@ -12,28 +12,20 @@ include("hikari_breeze.jl")
 include("hikari_maelstrom.jl")
 include("sam2_demo.jl")
 
-function capture_demo(output, demo)
-    capture = Capture(output)
-    device = Mantle.webgpudevice(; memory=demo.memory, max_heap_size=128<<20, portable_compute=true,
-                                record_call=capture)
-    try
+function capture_demo(output, demo; weights_url=nothing)
+    compile_runner(output, demo.id * ".json"; memory=demo.memory, weights_url) do capture, device
         image = demo.run(capture, device)
         length(Set(image)) > 16 || error("$(demo.id) produced a flat image")
-        Mantle.waitidle(device)
         poster = demo.id * ".png"
         isfile(joinpath(output, poster)) || PNGFiles.save(joinpath(output, poster), image)
-        save_capture(capture, device, demo.id * ".json")
-        @info "Captured WebGPU demo" demo=demo.id calls=length(capture.steps) adapter=Mantle.devicename(device)
         return nothing
-    finally
-        Mantle.retire!(device)
     end
 end
 
 function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothing,
                blackhole_film=nothing, blackhole_snapshot=nothing,
                breeze_volume=nothing, maelstrom_frame=nothing, maelstrom_mesher=nothing,
-               qwen_checkpoint=nothing, bonsai=false)
+               qwen_checkpoint=nothing, bonsai=false, weights_url=nothing)
     root = abspath(output)
     specs = DEMOS
     if sam2_export !== nothing
@@ -44,8 +36,8 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
     qwen_checkpoint === nothing || (available = (available..., "qwen"))
     bonsai && (available = (available..., "bonsai"))
     selected === nothing && (selected = available)
-    all(in(available), selected) ||
-        throw(ArgumentError("Unknown demo name. Use --sam2-export for SAM 2, --qwen-checkpoint for Qwen or --bonsai for Bonsai."))
+    all(in((available..., "bonsai", "flux-klein")), selected) ||
+        throw(ArgumentError("Unknown demo name. Use --sam2-export for SAM 2 or --qwen-checkpoint for Qwen."))
     isempty(selected) && error("Select at least one demo")
     (blackhole_film === nothing) == (blackhole_snapshot === nothing) ||
         throw(ArgumentError("Supply both --blackhole-film and --blackhole-snapshot"))
@@ -56,11 +48,7 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
     else
         ()
     end
-    extension = Base.get_extension(Mantle, :MantleWebGPUExt)
-    extension === nothing && error("The Mantle checkout must provide the Bonito WebGPU extension")
     (isdir(root) && !isempty(readdir(root))) && throw(ArgumentError("Export directory must be empty: $root"))
-    mkpath(joinpath(root, "store"))
-    cp(joinpath(dirname(pathof(extension)), "executor.js"), joinpath(root, "mantle-executor.js"); force=true)
     blackhole_specs = if blackhole_film !== nothing && "hikari" in selected
         (blackhole_demo(abspath(blackhole_film), abspath(blackhole_snapshot)),)
     else
@@ -72,15 +60,19 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
         (maelstrom_demo(abspath(maelstrom_frame), abspath(maelstrom_mesher)),) : ()
     for demo in (filter(d -> d.id in selected, specs)..., gltf_specs..., blackhole_specs...,
                  breeze_specs..., maelstrom_specs...)
-        Base.invokelatest(capture_demo, root, demo)
+        Base.invokelatest(capture_demo, root, demo; weights_url)
     end
     if "qwen" in selected
         isdefined(@__MODULE__, :capture_qwen) || include(joinpath(@__DIR__, "qwen_demo.jl"))
-        Base.invokelatest(capture_qwen, root, abspath(qwen_checkpoint))
+        Base.invokelatest(capture_qwen, root, abspath(qwen_checkpoint); weights_url)
     end
     if "bonsai" in selected
         isdefined(@__MODULE__, :export_bonsai) || include(joinpath(@__DIR__, "bonsai_demo.jl"))
-        Base.invokelatest(export_bonsai, root)
+        Base.invokelatest(export_bonsai, root; weights_url)
+    end
+    if "flux-klein" in selected
+        isdefined(@__MODULE__, :export_flux) || include(joinpath(@__DIR__, "flux_demo.jl"))
+        Base.invokelatest(() -> export_flux(root))
     end
     return export_page(root; selected)
 end
@@ -95,6 +87,7 @@ function main(args)
     maelstrom_mesher = nothing
     qwen_checkpoint = nothing
     bonsai = false
+    weights_url = nothing
     while !isempty(args) && startswith(first(args), "--")
         flag = popfirst!(args)
         if flag == "--bonsai"
@@ -118,6 +111,8 @@ function main(args)
             maelstrom_mesher = popfirst!(args)
         elseif flag == "--qwen-checkpoint"
             qwen_checkpoint = popfirst!(args)
+        elseif flag == "--weights-url"
+            weights_url = popfirst!(args)
         else
             error("Unknown option $flag")
         end
@@ -126,7 +121,7 @@ function main(args)
     output = popfirst!(args)
     build(output; selected=isempty(args) ? nothing : args, sam2_export, gltf_scenes,
           blackhole_film, blackhole_snapshot, breeze_volume, maelstrom_frame, maelstrom_mesher,
-          qwen_checkpoint, bonsai)
+          qwen_checkpoint, bonsai, weights_url)
 end
 
 end

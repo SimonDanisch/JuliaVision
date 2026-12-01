@@ -7,6 +7,7 @@ const methods = new Set([
 ]);
 let executorPromise;
 let cachePromise;
+const archivesByRun = new WeakMap();
 const pipelineMethods = new Set(["createPipeline", "createComputePipelines", "createRenderPipeline"]);
 const retryableStatuses = new Set([429, 500, 502, 503, 504]);
 
@@ -45,28 +46,96 @@ async function fetchDemoFile(url, options) {
     return response;
 }
 
+async function tarMember(file, archive) {
+    const decoder = new TextDecoder();
+    const field = bytes => decoder.decode(bytes).replace(/\0.*$/s, "").trim();
+    for (let offset = 0; offset + 512 <= file.size;) {
+        const header = new Uint8Array(await file.slice(offset, offset + 512).arrayBuffer());
+        const name = field(header.subarray(0, 100));
+        if (!name) break;
+        const size = field(header.subarray(124, 136));
+        if (!/^[0-7]+$/.test(size)) break;
+        const length = Number.parseInt(size, 8);
+        const start = offset + 512;
+        if (!Number.isSafeInteger(length) || start + length > file.size) break;
+        if (name.replace(/^\.\//, "") === archive.member &&
+            length === archive.member_size && [0, 48].includes(header[156])) {
+            return { file, start, length };
+        }
+        offset = start + Math.ceil(length / 512) * 512;
+    }
+    return null;
+}
+
+async function openWeightArchive(url, archive, signal) {
+    if (!navigator.storage?.getDirectory || typeof globalThis.FileSystemFileHandle?.prototype.createWritable !== "function") {
+        throw new Error("This browser cannot store the FLUX model. Open the demo in a browser with local file storage.");
+    }
+    const directory = await navigator.storage.getDirectory();
+    const name = archive.sha256 + ".tar";
+    const open = async () => {
+        signal.throwIfAborted();
+        const entry = await directory.getFileHandle(name, { create: true });
+        const cached = await tarMember(await entry.getFile(), archive);
+        if (cached) return cached;
+
+        const response = await fetchDemoFile(new URL(url, root), { signal, cache: "no-store" });
+        if (!response.ok || !response.body) {
+            await response.body?.cancel();
+            throw new Error(`Model archive download failed (HTTP ${response.status})`);
+        }
+        try {
+            const writable = await entry.createWritable();
+            await response.body.pipeThrough(new DecompressionStream("gzip")).pipeTo(writable, { signal });
+        } catch (error) {
+            if (!response.body.locked) await response.body.cancel().catch(() => {});
+            if (error.name === "QuotaExceededError") {
+                throw new Error("The browser needs more free storage for the FLUX weights (about 7.6 GB).");
+            }
+            throw error;
+        }
+        const part = await tarMember(await entry.getFile(), archive);
+        if (!part) throw new Error(`The model archive is missing ${archive.member}.`);
+        return part;
+    };
+    return navigator.locks ? navigator.locks.request(name, { signal }, open) : open();
+}
+
+async function weightBytes({ url, start, size, archive }, signal) {
+    if (archive) {
+        // Share each decompression within a run. Aborting a write leaves the previous file intact.
+        if (!archivesByRun.has(signal)) archivesByRun.set(signal, new Map());
+        const pending = archivesByRun.get(signal);
+        if (!pending.has(url)) pending.set(url, openWeightArchive(url, archive, signal));
+        const part = await pending.get(url);
+        signal.throwIfAborted();
+        if (start + size > part.length) throw new Error("Invalid model weight offset");
+        return part.file.slice(part.start + start, part.start + start + size).arrayBuffer();
+    }
+    const last = start + size - 1;
+    const response = await fetchDemoFile(new URL(url, root), {
+        signal, cache: "no-store", headers: { Range: `bytes=${start}-${last}` },
+    });
+    if (response.status !== 206 || !response.headers.get("Content-Range")?.startsWith(`bytes ${start}-${last}/`)) {
+        await response.body?.cancel();
+        throw new Error(`Model weight download failed (HTTP ${response.status})`);
+    }
+    return response.arrayBuffer();
+}
+
 async function loadAsset({ file, range }, signal) {
     signal.throwIfAborted();
     const url = new URL(file, root);
     // Content-addressed files can remain cached across page deployments.
     cachePromise ??= globalThis.caches?.open(new URL("store/", root).href).catch(() => null);
-    const cache = range?.url.startsWith("blob:") ? null : await cachePromise;
+    const cache = range?.archive ? null : await cachePromise;
     const cached = await cache?.match(url).catch(() => null);
     if (cached) return cached;
     if (range) {
-        const { url: source, start, size } = range;
-        const last = start + size - 1;
-        const response = await fetchDemoFile(new URL(source, root), {
-            signal, cache: "no-store", headers: { Range: `bytes=${start}-${last}` },
-        });
-        if (response.status !== 206 || !response.headers.get("Content-Range")?.startsWith(`bytes ${start}-${last}/`)) {
-            await response.body?.cancel();
-            throw new Error(`Model weight download failed (HTTP ${response.status})`);
-        }
-        const bytes = await response.arrayBuffer();
+        const bytes = await weightBytes(range, signal);
         const digest = await crypto.subtle.digest("SHA-256", bytes);
         const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
-        if (bytes.byteLength !== size || file !== `store/${hex}.bin`) throw new Error("Model weight checksum mismatch");
+        if (bytes.byteLength !== range.size || file !== `store/${hex}.bin`) throw new Error("Model weight checksum mismatch");
         const asset = new Response(bytes);
         if (cache) await cache.put(url, asset.clone()).catch(() => {});
         return asset;
@@ -124,16 +193,6 @@ function float16(bits) {
     if (exponent === 0) return sign * fraction * 2 ** -24;
     if (exponent === 31) return fraction === 0 ? sign * Infinity : NaN;
     return sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
-}
-
-function bindWeightFiles(value, files) {
-    if (value === null || typeof value !== "object") return;
-    if (value.range) {
-        const name = new URL(value.range.url, root).pathname.split("/").pop();
-        if (files.has(name)) value.range.url = files.get(name);
-        return;
-    }
-    for (const child of Object.values(value)) bindWeightFiles(child, files);
 }
 
 function floatValues(bytes, bytesPerChannel) {
@@ -578,12 +637,11 @@ async function runDemo(card, stopSignal, retry = false) {
     const poster = card.querySelector("img");
     const compare = card.querySelector("[data-compare]");
     const masks = card.querySelector("[data-mask]");
-    const file = card.querySelector("input[type=file]:not([data-flux-weights])")?.files[0];
+    const file = card.querySelector("input[type=file]")?.files[0];
     const lost = new AbortController();
     const cleanup = new AbortController();
     const signal = AbortSignal.any([stopSignal, lost.signal, cleanup.signal]);
     let bitmap, webgpu, id, unwatchDevice;
-    const weightURLs = new Map();
     let phase = "opening the device";
     let queued = 0;
     let abandonedGPU = false;
@@ -596,15 +654,6 @@ async function runDemo(card, stopSignal, retry = false) {
         if (capture.version !== 1) throw new Error("Unsupported demo export version");
         const textConfig = capture.steps.find(step => step.name === "text")?.args;
         const fluxConfig = capture.steps.find(step => step.name === "fluxConfig")?.args;
-        if (fluxConfig?.weight_downloads) {
-            const files = new Map(Array.from(card.querySelector("[data-flux-weights]").files, file => [file.name, file]));
-            for (const part of fluxConfig.weight_downloads) {
-                const file = files.get(part.name);
-                if (!file || file.size !== part.size) throw new Error("Download and select all FLUX model parts to start.");
-                weightURLs.set(part.name, URL.createObjectURL(file));
-            }
-            bindWeightFiles(capture.steps, weightURLs);
-        }
         let textPrompt;
         if (textConfig) {
             const prompt = card.querySelector("[data-text-prompt]").value;
@@ -655,9 +704,8 @@ async function runDemo(card, stopSignal, retry = false) {
         const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom,
             cameraConfig?.last ?? textConfig?.last ?? repeatTo, inputRect);
         const settingUp = cameraConfig ? "Setting up scene…" : "Setting up model…";
-        const weightStatus = weightURLs.size ? "Reading model weights…" : "Downloading model weights…";
         const downloading = kind => showStatus(card,
-            kind === "weights" ? weightStatus : "Downloading shaders and data…", true);
+            kind === "weights" ? "Downloading model weights…" : "Downloading shaders and data…", true);
         showStatus(card, settingUp, true);
         let lastRead, lastSamples, camera, sampleOffset = 0;
         let flux, fluxStatus;
@@ -835,7 +883,6 @@ async function runDemo(card, stopSignal, retry = false) {
         throw error;
     } finally {
         cleanup.abort();
-        for (const url of weightURLs.values()) URL.revokeObjectURL(url);
         bitmap?.close();
         if (id !== undefined) {
             // Finish submissions before the next demo can allocate resources.
@@ -863,13 +910,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
     const canvas = card.querySelector("canvas");
     const compare = card.querySelector("[data-compare]");
     const masks = card.querySelector("[data-mask]");
-    const upload = card.querySelector("input[type=file]:not([data-flux-weights])");
-    const fluxWeights = card.querySelector("[data-flux-weights]");
-    fluxWeights?.addEventListener("change", () => {
-        const count = fluxWeights.files.length;
-        card.querySelector("[data-weight-selection]").textContent = count
-            ? `${count} weight ${count === 1 ? "part" : "parts"} selected` : "No files selected";
-    });
+    const upload = card.querySelector("input[type=file]");
     const textPrompt = card.querySelector("[data-text-prompt]");
     const scene = card.querySelector("[data-hikari-scene]");
     const picker = scene ?? card.querySelector("[data-text-model]");
@@ -923,7 +964,6 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         toggle.dataset.running = String(value);
         toggle.textContent = value ? "Stop" : "Start";
         if (upload) upload.disabled = value;
-        if (fluxWeights) fluxWeights.disabled = value;
         if (picker) picker.disabled = value;
         if (textPrompt) textPrompt.disabled = value;
     }

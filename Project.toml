@@ -25,6 +25,7 @@ VulkanCore = "16167f82-ea26-5cba-b1de-ed6fd5e30a11"
 BasicVSRRunner = "80334b24-06e6-4f50-a0e2-378c5490f15d"
 BonsaiRunner = "f8e6003a-513a-4f5e-98bb-1b2c050ff941"
 DNNKernels = "b7e4a0c2-3f51-4d8e-9a1b-6c2d5e8f7a30"
+FluxKleinRunner = "df7e011a-8407-4227-af4d-11f9843eaa40"
 DeepFilterRunner = "76ab6b05-7ff6-4b1b-98e3-d56aa964097a"
 DemucsRunner = "a4515a7e-7709-4c13-8f3d-d3adf643ca1a"
 DepthAnythingRunner = "acf050f5-8d8b-44a6-839a-ace43aa41d7c"
@@ -54,6 +55,7 @@ VulkanCore = "2"
 BasicVSRRunner = {path = "BasicVSRRunner"}
 BonsaiRunner = {path = "BonsaiRunner"}
 DNNKernels = {path = "DNNKernels"}
+FluxKleinRunner = {path = "FluxKleinRunner"}
 DeepFilterRunner = {path = "DeepFilterRunner"}
 DemucsRunner = {path = "DemucsRunner"}
 DepthAnythingRunner = {path = "DepthAnythingRunner"}

@@ -32,6 +32,8 @@ here is the same for both.
 module FluxKleinRunner
 
 using Random
+using LazyArtifacts
+using Mmap: mmap
 import JSON3
 import Mantle
 import KernelAbstractions
@@ -59,27 +61,32 @@ prompttemplate(prompt::AbstractString) =
 
 # ── where things are ──────────────────────────────────────────────────────────
 
-"""
-    Assets(variant; graphs, snapshot)
+abstract type AbstractAssets end
 
-**DO NOT DO THIS** beyond porting: FluxKlein has no artifact yet, and a model read
-from the Hugging Face cache or `gen/` is how mismatched weights and stray multi-
-gigabyte copies happened. This goes once its artifact is published.
-
-Where one variant's graphs (`fluxklein_*.json`) and its Hugging Face snapshot
-(tokenizer, configs, bf16 weights) live. `assets("4B")` finds the snapshot in
-the Hugging Face cache (`HF_HOME`) and the graphs under `gen/fluxklein4b`.
-"""
-struct Assets
+struct Assets <: AbstractAssets
     variant::String
     graphs::String
     snapshot::String
 end
 
-function assets(variant::AbstractString = "4B";
-                graphs = normpath(joinpath(@__DIR__, "..", "..", "gen", "fluxklein$(lowercase(variant))")),
-                snapshot = hfsnapshot(variant))
+"""
+    assets(variant="4B"; precision=:original, graphs=nothing, snapshot=nothing)
+
+Select a checkpoint and its graphs. `:original` uses the upstream snapshot
+and exported graphs, with optional paths for development. `:int8` loads the
+4B checkpoint, graphs, and tokenizer from its lazy Julia artifacts.
+"""
+function assets(variant::AbstractString = "4B"; precision::Symbol=:original,
+                graphs=nothing, snapshot=nothing)
     haskey(REPOS, variant) || throw(ArgumentError("variant is 4B or 9B, got $variant"))
+    if precision === :int8
+        graphs === snapshot === nothing ||
+            throw(ArgumentError("The INT8 artifact provides its own checkpoint and graphs"))
+        return int8assets(variant)
+    end
+    precision === :original || throw(ArgumentError("Supported FLUX precisions are :original and :int8"))
+    graphs === nothing && (graphs = normpath(joinpath(@__DIR__, "..", "..", "gen", "fluxklein$(lowercase(variant))")))
+    snapshot === nothing && (snapshot = hfsnapshot(variant))
     return Assets(String(variant), String(graphs), String(snapshot))
 end
 
@@ -95,7 +102,7 @@ function hfsnapshot(variant::AbstractString)
 end
 
 graphpath(a::Assets, part) = joinpath(a.graphs, "fluxklein_$part.json")
-config(a::Assets, part) = JSON3.read(read(joinpath(a.snapshot, part, "config.json"), String))
+config(a::AbstractAssets, part) = JSON3.read(read(joinpath(a.snapshot, part, "config.json"), String))
 
 # ── weights: the bf16 checkpoint, read as the graphs' fp16 / fp32 on upload ──
 
@@ -442,6 +449,8 @@ function FluxVAE(a::Assets; backend = Mantle.defaultbackend(), halfconvs::Bool =
     return FluxVAE(model, mean, std, Int(cfg["latent_channels"]), backend)
 end
 
+include("packed.jl")
+
 """
     decode!(vae, latents, lh, lw) -> Array{Float32,4}
 
@@ -602,7 +611,8 @@ function groupindices(key, xs)
 end
 
 """
-    generate(jobs::AbstractVector{FluxJob}; steps = 4, variant = "4B", quantize = false, quantcache = nothing,
+    generate(jobs::AbstractVector{FluxJob}; steps = 4, variant = "4B", precision = :original,
+             quantize = false, quantcache = nothing,
              backend = Mantle.defaultbackend()) -> Vector{Array{Float32,3}}
 
 Every job's picture, `(width, height, 3)` in [0, 1], with each component built
@@ -615,7 +625,9 @@ it would alone: its noise is its own seed's, and the components see the same
 inputs. Plans (activation memory) are kept per shape, so jobs run grouped by
 shape and a group's plans are freed before the next.
 
-`quantize` stores the encoder's and the transformer's matmul weights as int8
+`precision=:int8` selects the 4B INT8 artifacts with prepacked
+encoder and transformer matrices, native VAE weights and tokenizer.
+`quantize` stores the original encoder's and transformer's matmul weights as int8
 with a per-channel scale (`DNNKernels.Model`), which is what puts the 9B's 17 GB
 transformer on a 20 GB card with room to run.
 With `quantize=true`, `quantcache` can name a directory for the packed weights.
@@ -623,7 +635,8 @@ Populate it once on any backend and reuse it to upload INT8 weights directly.
 Use a separate directory for each checkpoint and graph export.
 """
 function generate(jobs::AbstractVector{FluxJob}; steps::Integer = 4, variant::AbstractString = "4B",
-                  backend = Mantle.defaultbackend(), a::Assets = assets(variant), quantize::Bool = false,
+                  precision::Symbol = :original, backend = Mantle.defaultbackend(),
+                  a::AbstractAssets = assets(variant; precision), quantize::Bool = false,
                   quantcache::Union{Nothing,AbstractString} = nothing)
     encache = quantcache === nothing ? nothing : joinpath(quantcache, "encoder")
     trcache = quantcache === nothing ? nothing : joinpath(quantcache, "transformer")
@@ -667,7 +680,7 @@ end
 
 """
     generate(prompt; references = [], width = 1024, height = 1024, steps = 4, seed = 42,
-             variant = "4B", quantize = false, backend = Mantle.defaultbackend()) -> Array{Float32,3}
+             variant = "4B", precision = :original, backend = Mantle.defaultbackend()) -> Array{Float32,3}
 
 One generation, `(width, height, 3)` in [0, 1]: text to image, or with
 `references` (pictures `(W, H, 3)` in [0, 1]) the multi-reference editing the

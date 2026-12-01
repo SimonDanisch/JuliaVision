@@ -75,12 +75,19 @@ safetensors index, `config.json`, `tokenizer.json`, and `LICENSE` from
 The build quantizes the weights on the native Mantle device and records the
 portable decode plan and browser assets.
 
-Pass `--bonsai` before the output directory to include Bonsai 2 27B. The
-exporter loads the checkpoint from BonsaiRunner's artifacts and exports the
+Select `bonsai` to build Bonsai 2 27B, or pass `--bonsai` to include it in the
+full export. The exporter loads BonsaiRunner's checkpoint artifacts and emits the
 Mantle decode plan for the build adapter's subgroup width. The visitor's adapter
 must support the matching subgroup width, 512-invocation workgroups, and enough
 memory for the 7 GiB heap. The browser fetches checksum-verified byte ranges
 from Prism's pinned GGUF and can cache them for later runs.
+
+All demos use `compile_runner` to run a Julia workload on a recording WebGPU
+device. Call the runner with that device and let it resolve its own artifacts.
+The exporter writes the WGSL and GPU upload manifest. Uploads that match
+bytes in a hosted checkpoint can reference those ranges directly, as Bonsai
+does. The exporter can also pack derived upload bytes for the same range
+loader. The browser verifies the checksum and caches the result on first use.
 
 FLUX.2-klein 4B takes a text prompt and generates a 256 × 256 image in four
 steps. The browser replays the Mantle text encoder, denoiser, and VAE and uses
@@ -88,22 +95,20 @@ the same noise seed for each prompt. The export needs a Chromium WebGPU adapter
 with Float16 shaders, four 1.5 GiB storage bindings, and capacity for the 6 GiB
 heap. The packed weight files stay outside the Git repository and Pages archive.
 
-Export the FLUX checkpoint and prebuilt graphs from the active runner environment.
+The build selects the same lazy 4B INT8 artifacts as
+`FluxKleinRunner.generate(prompt; precision=:int8)`. Those artifacts include
+the graphs, tokenizer, VAE, and packed encoder and denoiser matrices.
 
-```julia
-include("DemoApp/web/flux_demo.jl")
-include("DemoApp/web/page.jl")
-root = FluxWebDemo.export_flux(output, checkpoint, graphs, quantcache)
-WebDemoPage.export_page(root; selected=["flux-klein"])
+```sh
+julia --project=. DemoApp/web/build.jl /tmp/mantle-toolbox-pages flux-klein
 ```
 
-Serve the output with HTTP byte ranges. To host weights separately, pass
-`weights_url` with the base URL at export time. The weight host must accept
-cross-origin GET requests from the page and expose `Content-Range`. For a
-download-only host, call `FluxWebDemo.use_downloadable_weights!(root, downloads)`
-before exporting the page, where `downloads` is the base URL for the weight
-files. Visitors download the parts once, select them in the browser, and can
-then enter prompts and run the demo.
+The exporter uses the archive URLs in `FluxKleinRunner/Artifacts.toml`. When
+you click Start, the browser streams the archives into local storage, verifies
+the weight ranges it uses, and reuses the unpacked files on later runs. Allow
+about 7.6 GB of browser storage. A locally bound checkpoint with empty download
+entries uses its installed files directly and needs a preview server with
+HTTP byte ranges.
 
 ## Live GLB uploads
 

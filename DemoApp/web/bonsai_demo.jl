@@ -5,26 +5,20 @@ function bonsai_ranges(file, url, upload_chunk)
     for tensor in values(file.tensors)
         tensor.typeid in (DNNKernels.GGML_TYPE_PTQ1_0, DNNKernels.GGML_TYPE_BF16) || continue
         bytes = DNNKernels.ggufbytes(file, tensor)
-        offset = Int(file.data_offset + tensor.offset)
-        for start in 0:upload_chunk:length(bytes)-1
-            size = min(upload_chunk, length(bytes) - start)
-            digest = bytes2hex(sha256(view(bytes, start+1:start+size)))
-            ranges[digest * ".bin"] = (; url, start=offset + start, size)
-        end
+        index_byte_ranges!(ranges, bytes, url, Int(file.data_offset + tensor.offset), upload_chunk)
     end
     return ranges
 end
 
-function export_bonsai(root)
-    source = "https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf/resolve/839bd57023c1558945afea70a74fa83c054f35f9/Ternary-Bonsai-2-27B-PTQ1_0.gguf"
+function export_bonsai(root; weights_url=nothing)
     checkpoint = DNNKernels.readgguf(BonsaiRunner.checkpointpath())
     extension = Base.get_extension(Mantle, :MantleWebGPUExt)
-    capture = Capture(root; weight_ranges=bonsai_ranges(checkpoint, source, extension.UPLOAD_CHUNK))
+    weight_ranges = bonsai_ranges(checkpoint, BonsaiRunner.CHECKPOINT_URL, extension.UPLOAD_CHUNK)
     context = 256
     # One gated delta workgroup processes a complete 128-column head.
     group = 128 * DNNKernels.GDN_LANES
-    device = Mantle.webgpudevice(; memory=7<<30, record_call=capture)
-    try
+    compile_runner(root, "bonsai.json"; memory=7<<30, max_heap_size=typemax(Int),
+                   portable_compute=false, weight_ranges, weights_url) do capture, device
         model = BonsaiRunner.Bonsai2(checkpoint.path; device, context)
         try
             session = BonsaiRunner.session(model)
@@ -50,16 +44,12 @@ function export_bonsai(root)
                     start, position, last=length(capture.steps), context, eos=model.tokenizer.eos,
                     tokenizer=asset(capture, codeunits(JSON3.write(tokenizer)), "json")))
                 requirements = (; maxComputeInvocationsPerWorkgroup=group, maxComputeWorkgroupSizeX=group)
-                save_capture(capture, device, "bonsai.json"; requirements=(;
-                    limits=requirements, subgroup=Int(model.caps.subgroup)))
-                @info "Captured Bonsai text generation" token steps=length(capture.steps)
+                return (; limits=requirements, subgroup=Int(model.caps.subgroup))
             finally
                 close(session)
             end
         finally
             close(model)
         end
-    finally
-        Mantle.retire!(device)
     end
 end

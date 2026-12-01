@@ -12,6 +12,74 @@ end
 Capture(root; weight_ranges=Dict{String,NamedTuple}(), external_buffer=nothing) =
     Capture(root, NamedTuple[], ReentrantLock(), Set{String}(), weight_ranges, external_buffer)
 
+mutable struct WeightPack
+    directory::String
+    url::String
+    prefix::String
+    file::Union{Nothing,IOStream}
+    part::Int
+end
+
+function (pack::WeightPack)(bytes)
+    if pack.file === nothing || position(pack.file) + length(bytes) >= 2 << 30
+        close(pack)
+        pack.part += 1
+        pack.file = open(joinpath(pack.directory, packname(pack)), "w")
+    end
+    start = position(pack.file)
+    write(pack.file, bytes)
+    return (; url=pack.url * packname(pack), start, size=length(bytes))
+end
+
+packname(pack::WeightPack) = "$(pack.prefix)-weights-$(pack.part).bin"
+Base.close(pack::WeightPack) = pack.file === nothing ? nothing : close(pack.file)
+
+"""
+    compile_runner(run, root, filename; memory, max_heap_size, weight_ranges, weights_url)
+
+Run a normal Julia workload on a recording WebGPU device and write its replay
+manifest. The workload takes `(capture, device)` and returns adapter requirements
+or `nothing`. Content-matched uploads may reference byte ranges of existing
+hosted files. With `weights_url`, other large uploads go into range-addressable
+packs emitted by this build.
+"""
+function compile_runner(run, root, filename; memory, max_heap_size=128<<20,
+                        portable_compute=true, weight_ranges=Dict{String,NamedTuple}(),
+                        weights_url=nothing)
+    mkpath(joinpath(root, "store"))
+    ext = Base.get_extension(Mantle, :MantleWebGPUExt)
+    ext === nothing && error("The Mantle checkout must provide the Bonito WebGPU extension")
+    executor = joinpath(root, "mantle-executor.js")
+    isfile(executor) || cp(joinpath(dirname(pathof(ext)), "executor.js"), executor)
+    pack = isnothing(weights_url) ? nothing :
+        WeightPack(root, rstrip(weights_url, '/') * "/", first(splitext(filename)), nothing, 0)
+    capture = Capture(root; weight_ranges, external_buffer=pack)
+    device = nothing
+    try
+        device = Mantle.webgpudevice(; memory, max_heap_size, portable_compute, record_call=capture)
+        requirements = run(capture, device)
+        Mantle.waitidle(device)
+        save_capture(capture, device, filename; requirements)
+        @info "Compiled WebGPU runner" filename calls=length(capture.steps) adapter=Mantle.devicename(device)
+        return root
+    finally
+        try
+            pack === nothing || close(pack)
+        finally
+            device === nothing || Mantle.retire!(device)
+        end
+    end
+end
+
+function index_byte_ranges!(ranges, bytes, url, offset, chunk; source...)
+    for start in 0:chunk:length(bytes)-1
+        size = min(chunk, length(bytes) - start)
+        digest = bytes2hex(sha256(view(bytes, start+1:start+size)))
+        ranges[digest * ".bin"] = (; url, start=offset + start, size, source...)
+    end
+    return ranges
+end
+
 function asset(c::Capture, bytes::AbstractVector{UInt8}, extension)
     name = bytes2hex(sha256(bytes)) * "." * extension
     relative = "store/" * name

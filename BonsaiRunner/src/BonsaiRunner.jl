@@ -29,6 +29,7 @@ const CHECKPOINT_NAME = "Ternary-Bonsai-2-27B-PTQ1_0.gguf"
 const CHECKPOINT_BYTES = 5_946_648_928
 const CHECKPOINT_SHA256 =
     "53107f530aa52eb00912263ab1ee29bd199261c87cd7b4ad4ca1318c1fe33ee3"
+const CHECKPOINT_URL = "https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf/resolve/839bd57023c1558945afea70a74fa83c054f35f9/Ternary-Bonsai-2-27B-PTQ1_0.gguf"
 const CHECKPOINT_PART_FILES = ntuple(
     i -> "Ternary-Bonsai-2-27B-PTQ1_0-part-$(i)of4", 4)
 const CHECKPOINT_ARTIFACTS = ntuple(i -> "bonsai2-ptq1-p$i", 4)

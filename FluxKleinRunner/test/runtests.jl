@@ -14,6 +14,23 @@ using Test, FluxKleinRunner
 const FK = FluxKleinRunner
 
 @testset "FluxKleinRunner host side" begin
+    @testset "prepared graph aliases" begin
+        DNN = FK.DNNKernels
+        input = DNN.Buffer("input", :external, Any[4], Float16, "", (0, 0), "", "", Dict{String,Any}())
+        alias = DNN.Buffer("input", :view, Any[4], Float16, "", (0, 0), "input",
+                           "alias.default", Dict{String,Any}("dtypes" => [Float16, Float32]))
+        graph = DNN.Graph("aliases", String[], ["input"], ["alias"],
+                          Dict("input" => input, "alias" => alias), ["input"], DNN.Op[])
+        mktempdir() do dir
+            path = joinpath(dir, "graph.json")
+            DNN.writepreparedgraph(path, graph)
+            decoded = DNN.loadgraph(path)
+            @test decoded.order == ["input"]
+            @test decoded.buffers["alias"].id == "input"
+            @test decoded.buffers["alias"].attrs["dtypes"] == [Float16, Float32]
+        end
+        @test_throws ArgumentError FK.assets("9B"; precision=:int8)
+    end
     @testset "timestep projection" begin
         # `Timesteps(256, flip_sin_to_cos = true, downscale_freq_shift = 0)` of 750.
         want = Dict(0 => -0.6669830083847046, 1 => 0.8797562718391418, 127 => 0.9967539310455322,

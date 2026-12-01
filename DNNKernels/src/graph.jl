@@ -114,7 +114,12 @@ every op*: 154 of ~430 profiler samples inside `execute!`, 36% of the whole
 host-side dispatch cost, for values that never change.
 """
 plainattr(v::JSON3.Array) = [plainattr(x) for x in v]
-plainattr(v::JSON3.Object) = Dict{String,Any}(String(k) => plainattr(x) for (k, x) in pairs(v))
+function plainattr(v::JSON3.Object)
+    if length(v) == 1 && haskey(v, :mantle_dtype)
+        return DTYPE_NAMES[String(v.mantle_dtype)]
+    end
+    return Dict{String,Any}(String(k) => plainattr(x) for (k, x) in pairs(v))
+end
 plainattr(v) = v
 
 attrdict(o) = haskey(o, :attrs) ?
@@ -191,9 +196,11 @@ function loadgraph(path::AbstractString)
     order = String[]
     for o in j.buffers
         b = Buffer(o)
-        buffers[b.id] = b
-        push!(order, b.id)
+        key = String(get(o, :lookup, b.id))
+        buffers[key] = b
+        push!(order, key)
     end
+    haskey(j, :order) && (order = String.(j.order))
     ops = Op[]
     for o in j.ops
         push!(ops, Op(String(o.id), String(o.aten),
@@ -209,6 +216,27 @@ function loadgraph(path::AbstractString)
     Graph(String(j.name), String[String(s) for s in j.symbols],
           String[String(s) for s in j.inputs], String[String(s) for s in j.outputs],
           buffers, order, ops, fusion)
+end
+
+graphdtype(T) = only(k for (k, dtype) in DTYPE_NAMES if dtype === T)
+graphattr(T::DataType) = (; mantle_dtype=graphdtype(T))
+graphattr(xs::Union{AbstractVector,Tuple}) = map(graphattr, xs)
+graphattr(xs::AbstractDict) = Dict(k => graphattr(v) for (k, v) in xs)
+graphattr(x::Union{Nothing,AbstractString,Bool,Integer,AbstractFloat}) = x
+
+"""Write a graph after checkpoint-dependent preparation and before device fusion."""
+function writepreparedgraph(path, graph::Graph)
+    buffers = [begin
+        b = graph.buffers[lookup]
+        (; lookup, b.id, kind=String(b.kind), b.shape, dtype=graphdtype(b.dtype), b.key,
+           b.live, b.of, op=b.viewop, attrs=graphattr(b.attrs))
+    end for lookup in sort!(collect(keys(graph.buffers)))]
+    ops = [Dict("id"=>o.id, "aten"=>o.aten, "in"=>o.ins, "out"=>o.out,
+                "attrs"=>graphattr(o.attrs)) for o in graph.ops]
+    open(path, "w") do io
+        JSON3.write(io, (; graph.name, graph.symbols, graph.inputs, graph.outputs,
+                          buffers, graph.order, ops, fusion_groups=[(; ops) for ops in graph.fusion]))
+    end
 end
 
 """

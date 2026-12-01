@@ -1,0 +1,44 @@
+[fluxklein4b-int8]
+git-tree-sha1 = "8c7bfd3d9b367c41e909e8c4554c3e6e7780f543"
+lazy = true
+
+    [[fluxklein4b-int8.download]]
+    sha256 = "6177a707d1f6e43e96a0f2c8e167e90c1eadda7172cfe2f72f1cc9a329a23c4f"
+    url = "https://huggingface.co/SimSimDanDan/flux2-klein-4b-int8-mantletoolbox/resolve/7fd7d59bc828d67727cd484e55037109aa01afba/fluxklein4b-int8.tar.gz"
+    size = 4855289
+
+[fluxklein4b-int8-p1]
+git-tree-sha1 = "f42d99c6834114b01c5cc9dfbfd10ffd68fe028c"
+lazy = true
+
+    [[fluxklein4b-int8-p1.download]]
+    sha256 = "49aeaa19942b903673c7b2d0c1a6366c7a4f0ab62b7c3ec758caa97a63e0f52e"
+    url = "https://huggingface.co/SimSimDanDan/flux2-klein-4b-int8-mantletoolbox/resolve/7fd7d59bc828d67727cd484e55037109aa01afba/fluxklein4b-int8-p1.tar.gz"
+    size = 1654442899
+
+[fluxklein4b-int8-p2]
+git-tree-sha1 = "78a6140d0171ec7eadcd358eac598ee1bdaa3923"
+lazy = true
+
+    [[fluxklein4b-int8-p2.download]]
+    sha256 = "6c50fc7be6fff769bc4c54c8b62eec33ec6d66ed7f24e609aaaf8e90bd4c7364"
+    url = "https://huggingface.co/SimSimDanDan/flux2-klein-4b-int8-mantletoolbox/resolve/7fd7d59bc828d67727cd484e55037109aa01afba/fluxklein4b-int8-p2.tar.gz"
+    size = 1751604119
+
+[fluxklein4b-int8-p3]
+git-tree-sha1 = "54af5b4fcbe2b85093a6892bed184557cfbbc774"
+lazy = true
+
+    [[fluxklein4b-int8-p3.download]]
+    sha256 = "90dab9c8823c866540f3c7c152fa1e895d45bf6b8d40a8ffca471e1342051d67"
+    url = "https://huggingface.co/SimSimDanDan/flux2-klein-4b-int8-mantletoolbox/resolve/7fd7d59bc828d67727cd484e55037109aa01afba/fluxklein4b-int8-p3.tar.gz"
+    size = 1692242938
+
+[fluxklein4b-int8-p4]
+git-tree-sha1 = "113a9d12d3813ca862bac39b9da04ffbbe3b0bf5"
+lazy = true
+
+    [[fluxklein4b-int8-p4.download]]
+    sha256 = "33ee07c17de67a8b06bb2934e4cf8f7ecefda76f22aaf90a343be767329a0d33"
+    url = "https://huggingface.co/SimSimDanDan/flux2-klein-4b-int8-mantletoolbox/resolve/7fd7d59bc828d67727cd484e55037109aa01afba/fluxklein4b-int8-p4.tar.gz"
+    size = 1501168331
