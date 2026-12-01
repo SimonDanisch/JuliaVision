@@ -190,8 +190,8 @@ function export_page(output; selected=nothing)
     isempty(selected) && throw(ArgumentError("Select at least one demo"))
     all(id -> any(d -> d.id == id, catalog), selected) ||
         throw(ArgumentError("Unknown demo name"))
-    executor_file = joinpath(root, "mantle-executor.js")
-    isfile(executor_file) || error("Missing Mantle WebGPU executor")
+    executor_source = joinpath(root, "mantle-executor.js")
+    isfile(executor_source) || error("Missing Mantle WebGPU executor")
     isdir(joinpath(root, "store")) || error("Missing WebGPU capture store")
     demos = NamedTuple[]
     for demo in DEMO_CATALOG
@@ -213,6 +213,11 @@ function export_page(output; selected=nothing)
     end
     features = sort!(unique!([feature for demo in demos for asset in (demo, demo.scenes..., demo.models...)
                              for feature in asset.features]))
+    # The player and executor must come from the same build, even if the
+    # browser still has the preceding deployment's executor cached.
+    digest = first(bytes2hex(open(sha256, executor_source)), 16)
+    executor_file = joinpath(root, "mantle-executor-$digest.js")
+    isfile(executor_file) || cp(executor_source, executor_file)
     Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features);
         asset_server=Bonito.AssetFolder(root, root))
     return root
