@@ -103,7 +103,17 @@ function card(demo)
         class="demo", id=demo.id, Symbol("data-manifest") => demo.manifest)
 end
 
-function page(demos, executor_file, features)
+function flux_benchmark(poster)
+    return D.article(
+        D.header(D.h2("FLUX.2-klein 4B"), D.p("Text-to-image generation with INT8 matrix weights.")),
+        D.div(D.img(; src=poster, alt="Watercolor of a red fox in a snowy forest at sunrise",
+                    loading="lazy", width=256, height=256); class="image"),
+        D.p("Benchmark render · 256 × 256 · 4 denoising steps"; class="resources"),
+        D.p("44.6 s on Chromium WebGPU with prepacked weights · 6 GiB GPU heap"; class="resources");
+        class="demo", id="flux-klein")
+end
+
+function page(demos, executor_file, features; flux_poster=nothing)
     return Bonito.App(; title="MantleToolbox · WebGPU demos") do session
         script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
         style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
@@ -115,7 +125,8 @@ function page(demos, executor_file, features)
             D.nav(D.a("MantleToolbox on GitHub"; href="https://github.com/SimonDanisch/MantleToolbox.jl")),
             D.header(D.h1("MantleToolbox on WebGPU"),
                      D.p("Run Julia’s models and path tracer on your device.")),
-            D.section(map(card, demos)...; class="demos", Symbol("aria-label") => "MantleToolbox demos"),
+            D.section(map(card, demos)..., flux_poster === nothing ? nothing : flux_benchmark(flux_poster);
+                class="demos", Symbol("aria-label") => "MantleToolbox WebGPU examples"),
             D.script(""; type="module", src=script);
             Symbol("data-executor") => executor, Symbol("data-features") => join(features, ' '),
             Symbol("data-tokenizer") => tokenizer)
@@ -218,7 +229,10 @@ function export_page(output; selected=nothing)
     digest = first(bytes2hex(open(sha256, executor_source)), 16)
     executor_file = joinpath(root, "mantle-executor-$digest.js")
     isfile(executor_file) || cp(executor_source, executor_file)
-    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features);
+    flux_image = "fluxklein-int8-256.png"
+    flux_path = joinpath(root, flux_image)
+    flux_poster = isfile(flux_path) ? "$flux_image?v=" * first(bytes2hex(open(sha256, flux_path)), 12) : nothing
+    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features; flux_poster);
         asset_server=Bonito.AssetFolder(root, root))
     return root
 end
