@@ -41,12 +41,19 @@ function smoke_loading_progress(url)
                     return compile.apply(this, args);
                 };
                 const visibleStages = new Set();
+                const stageChanges = new MutationObserver(records => {
+                    for (const record of records) {
+                        for (const node of record.addedNodes) visibleStages.add(node.textContent);
+                    }
+                });
+                stageChanges.observe(status, { childList: true });
                 const deadline = Date.now() + 60000;
                 toggle.click();
                 while (toggle.dataset.running === 'true' && Date.now() < deadline) {
                     await new Promise(resolve => requestAnimationFrame(resolve));
                     if (!spinner.hidden) visibleStages.add(status.textContent);
                 }
+                stageChanges.disconnect();
                 if (status.textContent !== 'Complete' || !spinner.hidden)
                     throw new Error('Neural LUT did not finish: ' + status.textContent);
                 if (manifestRequests !== 2 || assetRequests !== 2)

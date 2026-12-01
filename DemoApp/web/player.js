@@ -328,6 +328,22 @@ const yieldToPage = () => new Promise(resolve => setTimeout(resolve, 0));
 
 class WebGPUDeviceLost extends Error {}
 
+// GPU promises cannot be cancelled by WebGPU. Stop waiting on them when the
+// run ends, while still observing their eventual result.
+function waitForGPU(result, signal, abandoned) {
+    if (!result?.then) return result;
+    let abort;
+    return new Promise((resolve, reject) => {
+        abort = () => {
+            abandoned?.();
+            reject(signal.reason);
+        };
+        result.then(resolve, reject);
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) abort();
+    }).finally(() => signal.removeEventListener("abort", abort));
+}
+
 function showStatus(card, message, busy = false) {
     const status = card.querySelector("[role=status]");
     if (status.textContent !== message) status.textContent = message;
@@ -559,6 +575,8 @@ async function runDemo(card, stopSignal, retry = false) {
     let bitmap, webgpu, id, unwatchDevice;
     let phase = "opening the device";
     let queued = 0;
+    let abandonedGPU = false;
+    const awaitGPU = operation => waitForGPU(operation, signal, () => { abandonedGPU = true; });
     try {
         showStatus(card, retry ? "WebGPU device lost. Restarting…" : "Downloading demo…", true);
         const response = await fetchDemoFile(new URL(card.dataset.manifest, root), { signal, cache: "no-cache" });
@@ -583,26 +601,27 @@ async function runDemo(card, stopSignal, retry = false) {
         if (file) bitmap = await createImageBitmap(file);
         webgpu = await executor();
         signal.throwIfAborted();
-        const required = capture.features;
         showStatus(card, "Opening WebGPU…", true);
         const { requirements } = capture;
-        const info = await webgpu.open(undefined, features, 1, !requirements);
-        id = info.id;
+        const heaps = capture.steps.find(step => step.name === "createHeaps")?.args;
+        const limits = { ...requirements?.limits };
+        if (heaps) {
+            limits.maxBufferSize = limits.maxStorageBufferBindingSize = heaps[1];
+            limits.maxStorageBuffersPerShaderStage = heaps[0].length + 1;
+        }
+        const opening = webgpu.open(undefined, features, 1, !requirements, {
+            features: capture.features, limits, subgroup: requirements?.subgroup,
+        }).then(info => {
+            if (signal.aborted) webgpu.close(info.id, false);
+            else id = info.id;
+            return info;
+        });
+        const info = await waitForGPU(opening, signal);
         unwatchDevice = webgpu.watchDeviceLoss(id, details => {
             const message = details.message ? ` ${details.message}` : "";
             lost.abort(new WebGPUDeviceLost(`WebGPU device lost during ${phase}.${message}`));
         });
         signal.throwIfAborted();
-        const missing = required.filter(feature => !info.features.includes(feature));
-        if (missing.length) throw new Error(`GPU features required by this demo: ${missing.join(", ")}`);
-        const heaps = capture.steps.find(step => step.name === "createHeaps")?.args;
-        if (heaps && (heaps[1] > Math.min(info.limits.maxStorageBufferBindingSize, info.limits.maxBufferSize) ||
-            heaps[0].length + 1 > info.limits.maxStorageBuffersPerShaderStage)) {
-            throw new Error("This model requires larger WebGPU storage bindings than your adapter supports.");
-        }
-        if (Object.entries(requirements?.limits ?? {}).some(([name, value]) => info.limits[name] < value)) {
-            throw new Error("This model requires larger WebGPU compute workgroups than your adapter supports.");
-        }
         if (requirements?.subgroup && info.subgroupSize !== requirements.subgroup) {
             throw new Error(`This model requires ${requirements.subgroup}-lane WebGPU subgroups.`);
         }
@@ -629,12 +648,12 @@ async function runDemo(card, stopSignal, retry = false) {
             phase = step.name;
             const submissions = step.name === "submit" || step.name === "replay";
             if (submissions) queued++;
-            const result = await webgpu[step.name](id, ...args);
+            const result = await awaitGPU(webgpu[step.name](id, ...args));
             signal.throwIfAborted();
             if (["finish", "readBuffer", "readMapped"].includes(step.name)) queued = 0;
             if (submissions && queued === 8) {
                 // Bound GPU work and staging allocations on smaller devices.
-                if (await webgpu.finish(id)) throw new Error("A GPU kernel reported an error");
+                if (await awaitGPU(webgpu.finish(id))) throw new Error("A GPU kernel reported an error");
                 queued = 0;
             }
             if (pipelineMethods.has(step.name)) {
@@ -741,7 +760,7 @@ async function runDemo(card, stopSignal, retry = false) {
         }
         signal.throwIfAborted();
         phase = "finishing GPU work";
-        if (await webgpu.finish(id)) throw new Error("A GPU kernel reported an error");
+        if (await awaitGPU(webgpu.finish(id))) throw new Error("A GPU kernel reported an error");
         queued = 0;
         signal.throwIfAborted();
         showStatus(card, lastSamples === undefined ? "Complete" : `Complete · ${lastSamples} samples per pixel`);
@@ -761,20 +780,23 @@ async function runDemo(card, stopSignal, retry = false) {
         if (id !== undefined) {
             // Finish submissions before the next demo can allocate resources.
             // Keep the device and its bounded pipeline cache on an ordinary stop.
-            if (!lost.signal.aborted) {
+            if (!lost.signal.aborted && !abandonedGPU) {
                 try {
-                    await webgpu.finish(id);
+                    await waitForGPU(webgpu.finish(id), AbortSignal.timeout(5000));
                 } catch (error) {
                     lost.abort(error);
                     if (!stopSignal.aborted) console.error("WebGPU cleanup failed", error);
                 }
             }
             unwatchDevice?.();
-            webgpu.close(id, !lost.signal.aborted);
+            webgpu.close(id, !lost.signal.aborted && !abandonedGPU);
         }
     }
 }
 
+const unavailableReason = globalThis.isSecureContext
+    ? "This browser does not expose WebGPU. Check that the browser supports WebGPU and graphics acceleration is enabled."
+    : "WebGPU requires a secure connection. Open this page over HTTPS.";
 for (const card of document.querySelectorAll("[data-manifest]")) {
     const toggle = card.querySelector("[data-toggle]");
     const poster = card.querySelector("img");
@@ -803,7 +825,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         card.querySelector("p[data-resources]").textContent = option.dataset.resources;
         source.href = option.dataset.source ?? "";
         source.hidden = !option.dataset.source;
-        showStatus(card, "Ready");
+        showStatus(card, navigator.gpu ? "Ready" : unavailableReason);
     });
     if (upload) {
         const original = poster.src;
@@ -828,7 +850,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
     });
     if (!navigator.gpu) {
         toggle.disabled = true;
-        showStatus(card, "WebGPU is unavailable in this browser.");
+        showStatus(card, unavailableReason);
         continue;
     }
     function setRunning(value) {

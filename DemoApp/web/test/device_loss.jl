@@ -11,18 +11,28 @@ function smoke_device_loss(url; electron_args=String[])
         @assert evaluate("""
             (() => {
                 const request = GPUAdapter.prototype.requestDevice;
+                const adapter = GPU.prototype.requestAdapter;
                 const map = GPUBuffer.prototype.mapAsync;
                 const compile = GPUDevice.prototype.createComputePipelineAsync;
                 const diagnostics = GPUShaderModule.prototype.getCompilationInfo;
                 let device;
                 let dropDiagnostics = false;
-                window.webgpuTest = {attempts: 0, drops: 0, remaining: 1, compileDrops: 0};
+                window.webgpuTest = {attempts: 0, drops: 0, remaining: 1, compileDrops: 0, adapters: 0};
+                GPU.prototype.requestAdapter = function (...args) {
+                    if (++window.webgpuTest.adapters === 1) return Promise.resolve(null);
+                    return adapter.apply(this, args);
+                };
                 GPUAdapter.prototype.requestDevice = async function (...args) {
                     device = await request.apply(this, args);
                     window.webgpuTest.attempts++;
                     return device;
                 };
                 GPUBuffer.prototype.mapAsync = function (...args) {
+                    if (window.webgpuTest.hangReadback) {
+                        window.webgpuTest.hangReadback = false;
+                        window.webgpuTest.waitingForGPU = true;
+                        return new Promise(() => {});
+                    }
                     if (window.webgpuTest.remaining > 0) {
                         window.webgpuTest.remaining--;
                         window.webgpuTest.drops++;
@@ -57,6 +67,7 @@ function smoke_device_loss(url; electron_args=String[])
         @assert timedwait(stop_disabled, 100; pollint=0.1) == :ok status()
         @assert status() == "Complete" status()
         @assert evaluate("[window.webgpuTest.attempts, window.webgpuTest.drops]") == [2, 1]
+        @assert evaluate("window.webgpuTest.adapters >= 3")
         @assert evaluate("!$card.querySelector('canvas').hidden")
         println("A real GPUDevice destruction at mapAsync opened one fresh device and produced an image")
 
@@ -75,6 +86,17 @@ function smoke_device_loss(url; electron_args=String[])
         @assert status() == "Complete" status()
         @assert evaluate("[window.webgpuTest.attempts, window.webgpuTest.compileDrops]") == [attempts + 2, 1]
         println("A dropped compilation instance opened a fresh device and produced an image")
+
+        evaluate("window.webgpuTest.hangReadback = true; true")
+        start()
+        @assert timedwait(() -> evaluate("!!window.webgpuTest.waitingForGPU"), 30; pollint=0.1) == :ok status()
+        start()
+        @assert timedwait(stop_disabled, 8; pollint=0.1) == :ok status()
+        @assert status() == "Stopped" status()
+        start()
+        @assert timedwait(stop_disabled, 100; pollint=0.1) == :ok status()
+        @assert status() == "Complete" status()
+        println("Stop released an unresponsive readback and the next run succeeded")
     finally
         close(app)
     end
