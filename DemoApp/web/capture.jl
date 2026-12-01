@@ -1,19 +1,23 @@
 using JSON3, SHA
 
-struct Capture
+struct Capture{F}
     root::String
     steps::Vector{NamedTuple}
     lock::ReentrantLock
     features::Set{String}
     weight_ranges::Dict{String,NamedTuple}
+    external_buffer::F
 end
 
-Capture(root; weight_ranges=Dict{String,NamedTuple}()) =
-    Capture(root, NamedTuple[], ReentrantLock(), Set{String}(), weight_ranges)
+Capture(root; weight_ranges=Dict{String,NamedTuple}(), external_buffer=nothing) =
+    Capture(root, NamedTuple[], ReentrantLock(), Set{String}(), weight_ranges, external_buffer)
 
 function asset(c::Capture, bytes::AbstractVector{UInt8}, extension)
     name = bytes2hex(sha256(bytes)) * "." * extension
     relative = "store/" * name
+    if extension == "bin" && c.external_buffer !== nothing && length(bytes) >= 1 << 16
+        get!(() -> c.external_buffer(bytes), c.weight_ranges, name)
+    end
     if extension == "bin" && haskey(c.weight_ranges, name)
         return (; file=relative, encoding=extension, range=c.weight_ranges[name])
     end

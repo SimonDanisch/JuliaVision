@@ -236,7 +236,7 @@ end
 layers 9, 18 and 27 side by side, padding positions included (the transformer
 attends to all 512 as the reference does).
 """
-function encodeprompt(enc::FluxEncoder, prompt::AbstractString)
+function promptinputs(enc::FluxEncoder, prompt::AbstractString)
     ids = encode(enc.tokenizer, prompttemplate(prompt))
     length(ids) > TEXT_TOKENS && (ids = ids[1:TEXT_TOKENS])
     real = length(ids)
@@ -249,9 +249,14 @@ function encodeprompt(enc::FluxEncoder, prompt::AbstractString)
             embeds[i, p, 1] = Float16(bf16(enc.embed[i, id + 1]))
         end
     end
+    return embeds, encodermask(real)
+end
+
+function encodeprompt(enc::FluxEncoder, prompt::AbstractString)
+    embeds, mask = promptinputs(enc, prompt)
     b = enc.backend
     out = call(enc.model, "fluxklein_encoder", toback(b, embeds), toback(b, enc.cos), toback(b, enc.sin),
-               toback(b, encodermask(real)); dims = (;))
+               toback(b, mask); dims = (;))
     return Array(only(out))
 end
 
@@ -445,7 +450,7 @@ Packed latents `(4 * latent, lh * lw, 1)` to pixels `(8 * 2lw, 8 * 2lh, 3, 1)` i
 unpatchify the 2x2 patch (`_unpatchify_latents`: channel `c*4 + p*2 + q` goes to
 row offset `p`, column offset `q`), then the decoder graph.
 """
-function decode!(vae::FluxVAE, latents::Array{Float16,3}, lh::Integer, lw::Integer)
+function latentgrid(vae::FluxVAE, latents::Array{Float16,3}, lh::Integer, lw::Integer)
     C = 4 * vae.latent
     size(latents) == (C, lh * lw, 1) || throw(DimensionMismatch(
         "latents are $(size(latents)), expected $((C, lh * lw, 1))"))
@@ -458,6 +463,11 @@ function decode!(vae::FluxVAE, latents::Array{Float16,3}, lh::Integer, lw::Integ
                 Float32(latents[k + 1, t, 1]) * vae.std[k + 1] + vae.mean[k + 1]
         end
     end
+    return grid
+end
+
+function decode!(vae::FluxVAE, latents::Array{Float16,3}, lh::Integer, lw::Integer)
+    grid = latentgrid(vae, latents, lh, lw)
     out = call(vae.model, "fluxklein_vae_decoder", toback(vae.backend, grid); dims = (h = 2lh, w = 2lw))
     return Array(only(out))
 end

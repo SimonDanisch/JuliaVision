@@ -50,13 +50,13 @@ async function loadAsset({ file, range }, signal) {
     const url = new URL(file, root);
     // Content-addressed files can remain cached across page deployments.
     cachePromise ??= globalThis.caches?.open(new URL("store/", root).href).catch(() => null);
-    const cache = await cachePromise;
+    const cache = range?.url.startsWith("blob:") ? null : await cachePromise;
     const cached = await cache?.match(url).catch(() => null);
     if (cached) return cached;
     if (range) {
         const { url: source, start, size } = range;
         const last = start + size - 1;
-        const response = await fetchDemoFile(source, {
+        const response = await fetchDemoFile(new URL(source, root), {
             signal, cache: "no-store", headers: { Range: `bytes=${start}-${last}` },
         });
         if (response.status !== 206 || !response.headers.get("Content-Range")?.startsWith(`bytes ${start}-${last}/`)) {
@@ -124,6 +124,16 @@ function float16(bits) {
     if (exponent === 0) return sign * fraction * 2 ** -24;
     if (exponent === 31) return fraction === 0 ? sign * Infinity : NaN;
     return sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
+}
+
+function bindWeightFiles(value, files) {
+    if (value === null || typeof value !== "object") return;
+    if (value.range) {
+        const name = new URL(value.range.url, root).pathname.split("/").pop();
+        if (files.has(name)) value.range.url = files.get(name);
+        return;
+    }
+    for (const child of Object.values(value)) bindWeightFiles(child, files);
 }
 
 function floatValues(bytes, bytesPerChannel) {
@@ -568,11 +578,12 @@ async function runDemo(card, stopSignal, retry = false) {
     const poster = card.querySelector("img");
     const compare = card.querySelector("[data-compare]");
     const masks = card.querySelector("[data-mask]");
-    const file = card.querySelector("input[type=file]")?.files[0];
+    const file = card.querySelector("input[type=file]:not([data-flux-weights])")?.files[0];
     const lost = new AbortController();
     const cleanup = new AbortController();
     const signal = AbortSignal.any([stopSignal, lost.signal, cleanup.signal]);
     let bitmap, webgpu, id, unwatchDevice;
+    const weightURLs = new Map();
     let phase = "opening the device";
     let queued = 0;
     let abandonedGPU = false;
@@ -584,6 +595,16 @@ async function runDemo(card, stopSignal, retry = false) {
         const capture = await response.json();
         if (capture.version !== 1) throw new Error("Unsupported demo export version");
         const textConfig = capture.steps.find(step => step.name === "text")?.args;
+        const fluxConfig = capture.steps.find(step => step.name === "fluxConfig")?.args;
+        if (fluxConfig?.weight_downloads) {
+            const files = new Map(Array.from(card.querySelector("[data-flux-weights]").files, file => [file.name, file]));
+            for (const part of fluxConfig.weight_downloads) {
+                const file = files.get(part.name);
+                if (!file || file.size !== part.size) throw new Error("Download and select all FLUX model parts to start.");
+                weightURLs.set(part.name, URL.createObjectURL(file));
+            }
+            bindWeightFiles(capture.steps, weightURLs);
+        }
         let textPrompt;
         if (textConfig) {
             const prompt = card.querySelector("[data-text-prompt]").value;
@@ -634,10 +655,12 @@ async function runDemo(card, stopSignal, retry = false) {
         const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom,
             cameraConfig?.last ?? textConfig?.last ?? repeatTo, inputRect);
         const settingUp = cameraConfig ? "Setting up scene…" : "Setting up model…";
-        const downloading = kind => showStatus(card, kind === "weights" ?
-            "Downloading model weights…" : "Downloading shaders and data…", true);
+        const weightStatus = weightURLs.size ? "Reading model weights…" : "Downloading model weights…";
+        const downloading = kind => showStatus(card,
+            kind === "weights" ? weightStatus : "Downloading shaders and data…", true);
         showStatus(card, settingUp, true);
         let lastRead, lastSamples, camera, sampleOffset = 0;
+        let flux, fluxStatus;
         let hasFrame = false;
         const points = [];
         let selectedPoints, prompt, scores;
@@ -675,6 +698,36 @@ async function runDemo(card, stopSignal, retry = false) {
         for (let index = 0; index < capture.steps.length; index++) {
             signal.throwIfAborted();
             const step = capture.steps[index];
+            if (step.name === "fluxConfig") {
+                const text = card.querySelector("[data-text-prompt]").value.trim();
+                if (!text) throw new Error("Enter a prompt to generate an image.");
+                const { tokenizer, fluxModule } = document.querySelector("[data-executor]").dataset;
+                const load = value => materialize(value, signal, null, null, downloading);
+                const [{ qwenTokenizer }, { fluxInputs }, json] = await Promise.all([
+                    import(new URL(tokenizer, root).href), import(new URL(fluxModule, root).href),
+                    load(fluxConfig.tokenizer),
+                ]);
+                flux = await fluxInputs(fluxConfig, text, qwenTokenizer(JSON.parse(json)), load, float16);
+                continue;
+            }
+            if (step.name === "fluxStatus") {
+                fluxStatus = step.args;
+                showStatus(card, fluxStatus, true);
+                continue;
+            }
+            if (step.name === "fluxOutput") {
+                const pixels = flux.read(step.args, lastRead);
+                if (pixels) {
+                    const { size } = fluxConfig;
+                    paint(canvas, pixels, { width: size, height: size, channels: 3, bytes_per_channel: 4, xfirst: true });
+                    poster.hidden = true;
+                    if (compare) {
+                        compare.hidden = true;
+                    }
+                    hasFrame = true;
+                }
+                continue;
+            }
             if (step.name === "camera") {
                 if (!cameraConfig.initial_samples) showStatus(card, "Tracing first samples…", true);
                 await runHikari(card, camera, cameraConfig, capture.steps, loadStep, execute, signal);
@@ -748,12 +801,18 @@ async function runDemo(card, stopSignal, retry = false) {
             } else if (step.name === "readBuffer" && capture.steps[index + 1]?.name === "frame") {
                 showStatus(card, cameraConfig ? "Tracing samples…" : "Running model…", true);
             } else if (!hasFrame) {
-                showStatus(card, settingUp, true);
+                showStatus(card, fluxStatus ?? settingUp, true);
             }
             if (step.name === "submit" && prompt) {
                 const [commands, ...rest] = args;
                 args = [commands.map(command => command.data?.prompt
                     ? {...command, data: prompt[command.data.prompt]} : command), ...rest];
+            }
+            if (step.name === "submit" && flux && args[0].some(command => command.data?.prompt)) {
+                const [commands, ...rest] = args;
+                args = [await Promise.all(commands.map(async command => command.data?.prompt
+                    ? {...command, data: await flux.upload(command.data.prompt)} : command)), ...rest];
+                if (fluxStatus) showStatus(card, fluxStatus, true);
             }
             lastRead = await execute(step, args) ?? lastRead;
             if (index % 16 === 15) await yieldToPage();
@@ -776,6 +835,7 @@ async function runDemo(card, stopSignal, retry = false) {
         throw error;
     } finally {
         cleanup.abort();
+        for (const url of weightURLs.values()) URL.revokeObjectURL(url);
         bitmap?.close();
         if (id !== undefined) {
             // Finish submissions before the next demo can allocate resources.
@@ -803,7 +863,13 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
     const canvas = card.querySelector("canvas");
     const compare = card.querySelector("[data-compare]");
     const masks = card.querySelector("[data-mask]");
-    const upload = card.querySelector("input[type=file]");
+    const upload = card.querySelector("input[type=file]:not([data-flux-weights])");
+    const fluxWeights = card.querySelector("[data-flux-weights]");
+    fluxWeights?.addEventListener("change", () => {
+        const count = fluxWeights.files.length;
+        card.querySelector("[data-weight-selection]").textContent = count
+            ? `${count} weight ${count === 1 ? "part" : "parts"} selected` : "No files selected";
+    });
     const textPrompt = card.querySelector("[data-text-prompt]");
     const scene = card.querySelector("[data-hikari-scene]");
     const picker = scene ?? card.querySelector("[data-text-model]");
@@ -857,6 +923,7 @@ for (const card of document.querySelectorAll("[data-manifest]")) {
         toggle.dataset.running = String(value);
         toggle.textContent = value ? "Stop" : "Start";
         if (upload) upload.disabled = value;
+        if (fluxWeights) fluxWeights.disabled = value;
         if (picker) picker.disabled = value;
         if (textPrompt) textPrompt.disabled = value;
     }

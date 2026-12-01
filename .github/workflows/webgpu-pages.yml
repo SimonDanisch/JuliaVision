@@ -47,6 +47,7 @@ jobs:
           julia --startup-file=no --project=. DemoApp/web/page.jl "$RUNNER_TEMP/site"
           node --input-type=module --check < DemoApp/web/player.js
           node --input-type=module --check < DemoApp/web/qwen-tokenizer.js
+          node --input-type=module --check < DemoApp/web/flux-demo.js
           node --input-type=module --check < "$RUNNER_TEMP/site/mantle-executor.js"
       - uses: actions/upload-pages-artifact@v4
         with:

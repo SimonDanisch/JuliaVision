@@ -82,6 +82,29 @@ must support the matching subgroup width, 512-invocation workgroups, and enough
 memory for the 7 GiB heap. The browser fetches checksum-verified byte ranges
 from Prism's pinned GGUF and can cache them for later runs.
 
+FLUX.2-klein 4B takes a text prompt and generates a 256 × 256 image in four
+steps. The browser replays the Mantle text encoder, denoiser, and VAE and uses
+the same noise seed for each prompt. The export needs a Chromium WebGPU adapter
+with Float16 shaders, four 1.5 GiB storage bindings, and capacity for the 6 GiB
+heap. The packed weight files stay outside the Git repository and Pages archive.
+
+Export the FLUX checkpoint and prebuilt graphs from the active runner environment.
+
+```julia
+include("DemoApp/web/flux_demo.jl")
+include("DemoApp/web/page.jl")
+root = FluxWebDemo.export_flux(output, checkpoint, graphs, quantcache)
+WebDemoPage.export_page(root; selected=["flux-klein"])
+```
+
+Serve the output with HTTP byte ranges. To host weights separately, pass
+`weights_url` with the base URL at export time. The weight host must accept
+cross-origin GET requests from the page and expose `Content-Range`. For a
+download-only host, call `FluxWebDemo.use_downloadable_weights!(root, downloads)`
+before exporting the page, where `downloads` is the base URL for the weight
+files. Visitors download the parts once, select them in the browser, and can
+then enter prompts and run the demo.
+
 ## Live GLB uploads
 
 The live viewer accepts self-contained glTF 2.0 binary files up to 32 MiB. It

@@ -1,7 +1,8 @@
 // QwenText's NFC and Qwen byte-level BPE for the text-only chat template.
 const split = /(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+/gu;
+const legacySplit = /(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+/gu;
 
-export function qwenTokenizer({ model, added_tokens, normalize = true }) {
+export function qwenTokenizer({ model, added_tokens, normalize = true, legacy_split = false }) {
     const ids = new Map(Object.entries(model.vocab));
     const tokens = [];
     const stop = new Set();
@@ -27,7 +28,7 @@ export function qwenTokenizer({ model, added_tokens, normalize = true }) {
     const encoder = new TextEncoder();
     function encode(text) {
         const result = [];
-        for (const [part] of (normalize ? text.normalize("NFC") : text).matchAll(split)) {
+        for (const [part] of (normalize ? text.normalize("NFC") : text).matchAll(legacy_split ? legacySplit : split)) {
             const symbols = Array.from(encoder.encode(part), b => byteToChar[b]);
             while (symbols.length > 1) {
                 let best = Infinity, left = -1;

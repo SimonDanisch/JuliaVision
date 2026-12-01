@@ -44,6 +44,9 @@ const TEXT_MODELS = (
         detail="Generate text with Prism’s packed ternary model. Requires a high-memory WebGPU adapter.",
         source="https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf/blob/839bd57023c1558945afea70a74fa83c054f35f9/LICENSE"),
 )
+const FLUX_EXAMPLE = (; id="flux-klein", title="FLUX.2-klein 4B",
+    detail="Generate a 256 × 256 image from text in four denoising steps with INT8 matrix weights.",
+    image_input=false)
 
 function scene_option(scene, title; source="")
     return D.option(title; value=scene.manifest, Symbol("data-poster") => scene.poster,
@@ -67,6 +70,9 @@ function card(demo)
         D.a("Model license"; href=first(demo.models).source, Symbol("data-model-source") => "")
     elseif !isempty(demo.scenes)
         D.a("Scene source"; hidden=true, Symbol("data-model-source") => "")
+    elseif demo.id == FLUX_EXAMPLE.id
+        D.a("Model license"; href="https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/e7b7dc27f91d/LICENSE.md",
+            Symbol("data-model-source") => "")
     end
     segmentation = demo.id == "sam2"
     compare = text || demo.id in ("hikari", "sam2") ? nothing :
@@ -80,6 +86,16 @@ function card(demo)
         D.button("Undo point"; type="button", Symbol("data-undo-point") => ""),
         D.button("Clear points"; type="button", Symbol("data-clear-points") => "");
         class="controls prompt-controls", hidden=true, Symbol("data-points") => "") : nothing
+    weights = if demo.id == FLUX_EXAMPLE.id && !isempty(demo.weight_downloads)
+        D.details(D.summary("Model weights"),
+            D.p("Download the parts once, then select them together to generate images."),
+            D.ol((D.li(D.a("Part $i"; href=part.url)) for (i, part) in enumerate(demo.weight_downloads))...),
+            D.div(D.label("Choose weights", D.input(; type="file", accept=".bin", multiple=true,
+                    Symbol("aria-label") => "Choose all FLUX model weight files",
+                    Symbol("data-flux-weights") => ""); class="upload"),
+                D.span("No files selected"; Symbol("data-weight-selection") => ""); class="controls");
+            open=true, class="model-files")
+    end
     content = if text
         D.div(D.label("Prompt", D.textarea("Why does the Moon look bigger near the horizon?";
             maxlength=512, rows=3, Symbol("data-text-prompt") => "")),
@@ -91,8 +107,12 @@ function card(demo)
     end
     return D.article(
         D.header(D.h2(demo.title), D.p(demo.detail; Symbol("data-detail") => "")),
+        demo.id == FLUX_EXAMPLE.id ? D.div(D.label("Image prompt",
+            D.textarea("A red fox sitting in a snowy forest at sunrise, soft warm light, watercolor illustration";
+                maxlength=1024, rows=3, Symbol("data-text-prompt") => "")); class="text-demo") : nothing,
         content,
         D.p(demo.resources; class="resources", Symbol("data-resources") => ""),
+        weights,
         D.div(D.button("Start"; type="button", Symbol("data-toggle") => "",
                        Symbol("data-running") => "false"),
               reset, scenes, models, source, upload, compare, choices; class="controls"),
@@ -103,33 +123,25 @@ function card(demo)
         class="demo", id=demo.id, Symbol("data-manifest") => demo.manifest)
 end
 
-function flux_benchmark(poster)
-    return D.article(
-        D.header(D.h2("FLUX.2-klein 4B"), D.p("Text-to-image generation with INT8 matrix weights.")),
-        D.div(D.img(; src=poster, alt="Watercolor of a red fox in a snowy forest at sunrise",
-                    loading="lazy", width=256, height=256); class="image"),
-        D.p("Benchmark render · 256 × 256 · 4 denoising steps"; class="resources"),
-        D.p("44.6 s on Chromium WebGPU with prepacked weights · 6 GiB GPU heap"; class="resources");
-        class="demo", id="flux-klein")
-end
-
-function page(demos, executor_file, features; flux_poster=nothing)
+function page(demos, executor_file, features)
     return Bonito.App(; title="MantleToolbox · WebGPU demos") do session
         script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
         style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
         executor = Bonito.url(session, Bonito.Asset(executor_file))
-        tokenizer = any(d -> d.id == "qwen", demos) ?
+        flux = any(d -> d.id == FLUX_EXAMPLE.id, demos)
+        tokenizer = any(d -> d.id in ("qwen", FLUX_EXAMPLE.id), demos) ?
             Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "qwen-tokenizer.js"))) : ""
+        flux_module = flux ? Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "flux-demo.js"))) : ""
         return D.main(
             D.link(; rel="stylesheet", href=style),
             D.nav(D.a("MantleToolbox on GitHub"; href="https://github.com/SimonDanisch/MantleToolbox.jl")),
             D.header(D.h1("MantleToolbox on WebGPU"),
                      D.p("Run Julia’s models and path tracer on your device.")),
-            D.section(map(card, demos)..., flux_poster === nothing ? nothing : flux_benchmark(flux_poster);
+            D.section(map(card, demos)...;
                 class="demos", Symbol("aria-label") => "MantleToolbox WebGPU examples"),
             D.script(""; type="module", src=script);
             Symbol("data-executor") => executor, Symbol("data-features") => join(features, ' '),
-            Symbol("data-tokenizer") => tokenizer)
+            Symbol("data-tokenizer") => tokenizer, Symbol("data-flux-module") => flux_module)
     end
 end
 
@@ -196,7 +208,8 @@ end
 function export_page(output; selected=nothing)
     root = abspath(output)
     models = filter(model -> isfile(joinpath(root, model.id * ".json")), TEXT_MODELS)
-    catalog = (DEMO_CATALOG..., models...)
+    flux = isfile(joinpath(root, FLUX_EXAMPLE.id * ".json"))
+    catalog = flux ? (DEMO_CATALOG..., models..., FLUX_EXAMPLE) : (DEMO_CATALOG..., models...)
     selected === nothing && (selected = map(d -> d.id, catalog))
     isempty(selected) && throw(ArgumentError("Select at least one demo"))
     all(id -> any(d -> d.id == id, catalog), selected) ||
@@ -222,6 +235,13 @@ function export_page(output; selected=nothing)
         push!(demos, merge(text, (; id="qwen", title="Text generation", image_input=false,
             scenes=(), models=text_models)))
     end
+    if FLUX_EXAMPLE.id in selected
+        files = capture_files(root, FLUX_EXAMPLE.id)
+        capture = JSON3.read(read(joinpath(root, files.manifest)))
+        config = only(step.args for step in capture.steps if step.name == "fluxConfig")
+        downloads = get(config, :weight_downloads, ())
+        push!(demos, (; FLUX_EXAMPLE..., files..., scenes=(), models=(), weight_downloads=downloads))
+    end
     features = sort!(unique!([feature for demo in demos for asset in (demo, demo.scenes..., demo.models...)
                              for feature in asset.features]))
     # The player and executor must come from the same build, even if the
@@ -229,10 +249,7 @@ function export_page(output; selected=nothing)
     digest = first(bytes2hex(open(sha256, executor_source)), 16)
     executor_file = joinpath(root, "mantle-executor-$digest.js")
     isfile(executor_file) || cp(executor_source, executor_file)
-    flux_image = "fluxklein-int8-256.png"
-    flux_path = joinpath(root, flux_image)
-    flux_poster = isfile(flux_path) ? "$flux_image?v=" * first(bytes2hex(open(sha256, flux_path)), 12) : nothing
-    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features; flux_poster);
+    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features);
         asset_server=Bonito.AssetFolder(root, root))
     return root
 end

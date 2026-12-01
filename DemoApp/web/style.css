@@ -23,6 +23,10 @@ p { color: #b6beb3; margin: .4rem 0 0; }
 .camera-dragging { cursor: grabbing; }
 .camera-help { font-size: .9rem; }
 .resources { font-size: .84rem; margin: 0 0 .7rem; }
+.model-files { margin: 0 0 .8rem; }
+.model-files summary { cursor: pointer; }
+.model-files a { color: #ace6b1; }
+.model-files [data-weight-selection] { font-size: .84rem; color: #b6beb3; }
 .text-demo { margin: 1rem 0; }
 .text-demo textarea, .text-demo pre { box-sizing: border-box; width: 100%; font: inherit; }
 .text-demo textarea { display: block; margin-top: .35rem; padding: .5rem; resize: vertical; }
