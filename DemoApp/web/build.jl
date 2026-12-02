@@ -2,7 +2,7 @@ module WebDemos
 
 using Bonito, ElectronCall, GeometryBasics, Mantle, PNGFiles
 include("page.jl")
-using .WebDemoPage: DEMO_CATALOG, HIKARI_GLTF_SCENES, HIKARI_RESOLUTION, export_page
+using .WebDemoPage: DEMO_CATALOG, HIKARI_GLTF_SCENES, HIKARI_RESOLUTION, HIKARI_MOTION_RESOLUTION, export_page
 
 include("capture.jl")
 include("demos.jl")

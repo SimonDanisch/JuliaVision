@@ -419,7 +419,7 @@ function showStatus(card, message, busy = false) {
     card.querySelector(".spinner").hidden = !busy;
 }
 
-function studioCamera(card, { eye, target, fov, matrices, min_eye_radius = 0, camera_exclusion_box }, signal) {
+function studioCamera(card, { eye, target, fov, min_eye_radius = 0, camera_exclusion_box }, signal) {
     const surface = card.querySelector(".image");
     const reset = card.querySelector("[data-camera-reset]");
     const pointers = new Map();
@@ -515,7 +515,7 @@ function studioCamera(card, { eye, target, fov, matrices, min_eye_radius = 0, ca
     return {
         get revision() { return revision; },
         get settled() { return performance.now() - changedAt >= 160; },
-        write(bytes) {
+        write(bytes, matrices) {
             if (pose === initial) return bytes;
             const [right, up, back] = basis(pose);
             const position = pose.target.map((v, i) => v + pose.distance * back[i]);
@@ -537,52 +537,69 @@ function studioCamera(card, { eye, target, fov, matrices, min_eye_radius = 0, ca
 async function runHikari(card, camera, config, steps, loadStep, execute, signal) {
     const canvas = card.querySelector("canvas");
     const poster = card.querySelector("img");
-    const { reset, sample, guides, preview, denoise, last } = config;
-    const play = async (first, end, revision, samples) => {
+    const { reset, sample, guides, preview, denoise, last, motion } = config;
+    const play = async (first, end, revision, samples, moving = false) => {
+        // A short preview can finish while the pointer is still moving.
+        // Full-resolution work belongs to one camera revision only.
+        const current = () => !signal.aborted && (moving || camera.revision === revision);
         let bytes;
         for (let index = first; index < end; index++) {
             signal.throwIfAborted();
+            if (!current()) return false;
             const step = steps[index];
             if (step.name === "frame") {
-                // Keep showing raw frames during a continuous drag. A
-                // denoised frame is useful once it matches the current view.
-                if (index < denoise || camera.revision === revision) {
-                    paint(canvas, bytes, step.args);
-                    poster.hidden = true;
-                    showStatus(card, `${samples} samples per pixel`);
-                }
+                paint(canvas, bytes, step.args);
+                poster.hidden = true;
+                showStatus(card, moving ? "Camera preview" : `${samples} samples per pixel`);
                 continue;
             }
             let args = await loadStep(index);
-            if (index === reset) {
+            if (!current()) return false;
+            const view = moving ? motion : config;
+            if (index === view.reset) {
                 const [[upload], ...rest] = args;
-                args = [[{ ...upload, data: camera.write(upload.data) }], ...rest];
+                args = [[{ ...upload, data: camera.write(upload.data, view.matrices) }], ...rest];
             }
-            bytes = await execute(step, args) ?? bytes;
+            bytes = await execute(step, args, current) ?? bytes;
         }
+        return current();
     };
     let samples = config.initial_samples ?? 0;
     let revision = samples ? 0 : -1;
+    let previewRevision = 0;
     const firstDenoise = config.first_denoise_samples ?? 4;
     let nextDenoise = samples ? samples + 10 : firstDenoise;
     while (true) {
         signal.throwIfAborted();
-        if (revision !== camera.revision) {
-            revision = camera.revision;
-            if (revision > 0) showStatus(card, "Moving camera…");
+        const target = camera.revision;
+        if (motion && revision !== target && target > 0) {
+            if (previewRevision !== target) {
+                previewRevision = target;
+                await play(motion.reset, motion.last, target, 1, true);
+                await yieldToPage();
+                continue;
+            }
+            if (!camera.settled) {
+                await yieldToPage();
+                continue;
+            }
+        }
+        if (revision !== target) {
+            if (target > 0 && !motion) showStatus(card, "Moving camera…");
             samples = 0;
             nextDenoise = firstDenoise;
-            await play(reset, sample);
+            if (!await play(reset, sample, target)) continue;
+            revision = target;
         }
         if (samples < nextDenoise) {
-            await play(sample, guides);
+            if (!await play(sample, guides, revision)) continue;
             samples++;
             if (samples === 1 && revision > 0) {
                 await play(preview, denoise, revision, samples);
             }
         } else if (camera.settled) {
-            if (nextDenoise === firstDenoise) await play(guides, preview);
-            if (camera.revision === revision) await play(denoise, last, revision, samples);
+            if (nextDenoise === firstDenoise && !await play(guides, preview, revision)) continue;
+            if (!await play(denoise, last, revision, samples)) continue;
             nextDenoise += 10;
         }
         // Let pointer events replace the view between samples, including when
@@ -752,7 +769,8 @@ async function runDemo(card, stopSignal, {
         // and mask output cover the entire source image, even for wide uploads.
         const inputRect = masks ? (_, width, height) => [0, 0, width, height] : imageFit;
         const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom,
-            cameraConfig?.last ?? textConfig?.last ?? (maskEnd || (fluxStart ? fluxEnd : repeatTo)), inputRect);
+            cameraConfig?.motion?.last ?? cameraConfig?.last ?? textConfig?.last ??
+                (maskEnd || (fluxStart ? fluxEnd : repeatTo)), inputRect);
         const settingUp = cameraConfig ? "Setting up scene…" : "Setting up model…";
         const downloading = kind => showStatus(card,
             kind === "weights" ? "Loading model weights…" : "Loading shaders and data…", true);
@@ -763,8 +781,8 @@ async function runDemo(card, stopSignal, {
         const points = [];
         let selectedPoints, prompt, scores;
         let promptIndex, promptLimit;
-        const replayWindow = cameraConfig && recovering ? 1 : 8;
-        async function execute(step, args) {
+        const replayWindow = cameraConfig && recovering ? 1 : cameraConfig?.motion ? 2 : 8;
+        async function execute(step, args, shouldContinue) {
             if (!methods.has(step.name)) throw new Error(`Unsupported GPU command ${step.name}`);
             signal.throwIfAborted();
             phase = step.name;
@@ -772,7 +790,7 @@ async function runDemo(card, stopSignal, {
             if (submissions) queued++;
             const pacedArgs = cameraConfig && submissions ?
                 (step.name === "submit" ? [[], ...args] : args) : null;
-            const operation = pacedArgs ? webgpu.replayPaced(id, ...pacedArgs, replayWindow) :
+            const operation = pacedArgs ? webgpu.replayPaced(id, ...pacedArgs, replayWindow, shouldContinue) :
                 webgpu[step.name](id, ...args);
             const result = await awaitGPU(operation);
             signal.throwIfAborted();

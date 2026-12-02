@@ -5,6 +5,7 @@ using JSON3
 using SHA: sha256
 const D = Bonito.DOM
 const HIKARI_RESOLUTION = 512
+const HIKARI_MOTION_RESOLUTION = 128
 
 const HIKARI_GLTF_SCENES = (
     (; id="hikari-lantern", model="Lantern", title="Street lantern",
@@ -202,10 +203,14 @@ function capture_files(root, id; text=false)
     preview = text ? "" : "$poster?v=" * first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
     capture = JSON3.read(read(joinpath(root, manifest)))
     if id == "hikari" || startswith(id, "hikari-")
-        for step in capture.steps
+        camera = findfirst(step -> step.name == "camera", capture.steps)
+        motion = camera === nothing ? nothing : get(capture.steps[camera].args, :motion, nothing)
+        for (index, step) in enumerate(capture.steps)
             step.name == "frame" || continue
-            step.args.width == step.args.height == HIKARI_RESOLUTION ||
-                error("$id must use the shared $(HIKARI_RESOLUTION) × $(HIKARI_RESOLUTION) Hikari viewport")
+            dimension = motion !== nothing && motion.reset < index <= motion.last ?
+                HIKARI_MOTION_RESOLUTION : HIKARI_RESOLUTION
+            step.args.width == step.args.height == dimension ||
+                error("$id frame $index must be $dimension × $dimension")
         end
     end
     resources = resource_summary(root, manifest, capture.steps)

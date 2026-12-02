@@ -22,7 +22,9 @@ function smoke_hikari_camera(url)
             };
             new MutationObserver(() => {
                 const samples = parseInt(statusLabel.textContent);
-                if (Number.isFinite(samples)) {
+                if (statusLabel.textContent === 'Camera preview') {
+                    cameraFrames.push({width: canvas.width, height: canvas.height});
+                } else if (Number.isFinite(samples)) {
                     const bytes = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
                     cameraFrames.push({samples, bytes});
                 }
@@ -68,7 +70,9 @@ function smoke_hikari_camera(url)
         )
             evaluate("var previous = cameraFrames.at(-1).bytes; cameraFrames.length = 0; true")
             move()
-            waitfor("cameraFrames.some(f => f.samples === 1) && cameraFrames.some(f => f.samples === 4)")
+            waitfor("cameraFrames.some(f => f.width === 128 && f.height === 128) && " *
+                    "cameraFrames.some(f => f.samples === 1) && cameraFrames.some(f => f.samples === 4)")
+            @assert evaluate("canvas.width === 512 && canvas.height === 512")
             @assert difference("previous", "cameraFrames.find(f => f.samples === 4).bytes") > 2 gesture
             println("Hikari ", gesture, " restarted at one sample and produced a different denoised view")
         end

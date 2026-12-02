@@ -36,6 +36,37 @@ function studio_camera_matrices(camera)
               view=start + fieldoffset(typeof(transform), 2))
 end
 
+function record_hikari_camera_reset!(c, device, integrator, camera)
+    reset = length(c.steps)
+    Mantle.update!(integrator.perrun.camera, camera)
+    upload = only(first(c.steps[reset+1].args))
+    @assert upload["op"] == "write"
+    # Validate that the browser's two matrix writes address this camera.
+    matrices = studio_camera_matrices(camera)
+    packed = read(joinpath(c.root, upload["data"].file))
+    transform = camera.core.core.camera_to_world
+    for (offset, matrix) in zip(matrices, (transform.m, transform.inv_m))
+        @assert packed[offset+1:offset+64] == reinterpret(UInt8, collect(vec(matrix)))
+    end
+    Hikari.clear!(integrator)
+    Mantle.update!(integrator.perrun.sample_idx, Int32(0))
+    Mantle.flush!(device)
+    return (; reset, matrices)
+end
+
+function prepare_hikari_motion!(scene, film, camera, integrator; exposure)
+    sample!() = Hikari.render!(integrator, scene, film, camera; samples=1, finalize_framebuffer=false)
+    function pixels!()
+        Hikari.finalize_film!(integrator, film)
+        return Hikari.postprocess!(film; exposure, wait=false)
+    end
+    # Build these plans on the same device as the full film. The scene and
+    # its shaders are shared. Each film owns its accumulators and projection.
+    sample!()
+    Array(pixels!())
+    return (; sample!, pixels!)
+end
+
 function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, target=STUDIO_TARGET,
                 fov=STUDIO_FOV, min_eye_radius=0f0, camera_exclusion_box=nothing,
                 max_depth=24, has_infinite_lights=false, sensor=nothing,
@@ -44,12 +75,18 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
     film, camera = studio_film(device, HIKARI_RESOLUTION; eye, target, fov)
     integrator = Hikari.VolPath(; samples=1, max_depth)
     sensor === nothing || (integrator.sensor = sensor)
+    motion_film, motion_camera = studio_film(device, HIKARI_MOTION_RESOLUTION; eye, target, fov)
+    # A short path keeps the preview responsive even when the full graph
+    # schedules many late bounces for a participating medium.
+    motion_integrator = Hikari.VolPath(; samples=1, max_depth=min(max_depth, 8))
+    sensor === nothing || (motion_integrator.sensor = sensor)
     denoiser = nothing
     try
         sample!() = Hikari.render!(integrator, scene, film, camera; samples=1, finalize_framebuffer=false)
         sample!()
         Hikari.finalize_film!(integrator, film)
         frame!(c, Hikari.postprocess!(film; exposure, wait=false); channels=4, samples=1)
+        motion_passes = prepare_hikari_motion!(scene, motion_film, motion_camera, motion_integrator; exposure)
 
         denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=denoise_tilesize)
         filtered = similar(film.framebuffer)
@@ -74,21 +111,7 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
         image = frame!(c, pixels!(true); channels=4, samples=first_denoise_samples)
         marker = length(c.steps) + 1
         push!(c.steps, (; name="camera", args=nothing))
-        reset = length(c.steps)
-        Mantle.update!(camera_ref, camera)
-        upload = only(first(c.steps[reset+1].args))
-        @assert upload["op"] == "write"
-        # The executor uploads Julia's isbits storage. Assert the captured write
-        # contains the two matrices at the offsets the browser will update.
-        matrices = studio_camera_matrices(camera)
-        packed = read(joinpath(c.root, upload["data"].file))
-        transform = camera.core.core.camera_to_world
-        for (offset, matrix) in zip(matrices, (transform.m, transform.inv_m))
-            @assert packed[offset+1:offset+64] == reinterpret(UInt8, collect(vec(matrix)))
-        end
-        Hikari.clear!(integrator)
-        Mantle.update!(integrator.perrun.sample_idx, Int32(0))
-        Mantle.flush!(device)
+        (; reset, matrices) = record_hikari_camera_reset!(c, device, integrator, camera)
         sample = length(c.steps)
         sample!()
         Mantle.flush!(device)
@@ -99,14 +122,21 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
         frame!(c, pixels!(false); channels=4)
         denoise = length(c.steps)
         frame!(c, pixels!(true); channels=4)
+        last = length(c.steps)
+        motion_reset = record_hikari_camera_reset!(c, device, motion_integrator, motion_camera)
+        motion_passes.sample!()
+        frame!(c, motion_passes.pixels!(); channels=4)
+        motion = (; motion_reset..., last=length(c.steps))
         c.steps[marker] = (; name="camera", args=(; reset, sample, guides, preview, denoise,
-            last=length(c.steps), matrices, eye=Tuple(eye), target=Tuple(target), fov,
+            last, motion, matrices, eye=Tuple(eye), target=Tuple(target), fov,
             min_eye_radius, camera_exclusion_box, initial_samples=first_denoise_samples,
             first_denoise_samples))
         @assert all(step -> step.name in ("submit", "replay", "finish", "readBuffer", "frame"),
                     @view c.steps[reset+1:end])
         return image
     finally
+        close(motion_integrator)
+        Hikari.free!(motion_film)
         close(integrator)
         denoiser === nothing || OIDNRunner.release!(denoiser)
         Hikari.free!(film)
