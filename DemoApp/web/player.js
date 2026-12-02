@@ -674,7 +674,9 @@ function readPromptText(card) {
 
 class ResidentHeapError extends Error {}
 
-async function runDemo(card, stopSignal, { manifest = card.dataset.manifest, notice = "Downloading demo…", resident = false } = {}) {
+async function runDemo(card, stopSignal, {
+    manifest = card.dataset.manifest, notice = "Downloading demo…", resident = false, recovering = false,
+} = {}) {
     const canvas = card.querySelector("canvas");
     const poster = card.querySelector("img");
     const compare = card.querySelector("[data-compare]");
@@ -761,16 +763,20 @@ async function runDemo(card, stopSignal, { manifest = card.dataset.manifest, not
         const points = [];
         let selectedPoints, prompt, scores;
         let promptIndex, promptLimit;
+        const replayWindow = cameraConfig && recovering ? 1 : 8;
         async function execute(step, args) {
             if (!methods.has(step.name)) throw new Error(`Unsupported GPU command ${step.name}`);
             signal.throwIfAborted();
             phase = step.name;
             const submissions = step.name === "submit" || step.name === "replay";
             if (submissions) queued++;
-            const result = await awaitGPU(webgpu[step.name](id, ...args));
+            const paced = cameraConfig && step.name === "replay";
+            const operation = paced ? webgpu.replayPaced(id, ...args, replayWindow) :
+                webgpu[step.name](id, ...args);
+            const result = await awaitGPU(operation);
             signal.throwIfAborted();
             if (["finish", "readBuffer", "readMapped"].includes(step.name)) queued = 0;
-            if (submissions && queued === 8) {
+            if (submissions && queued === replayWindow) {
                 // Bound GPU work and staging allocations on smaller devices.
                 if (await awaitGPU(webgpu.finish(id))) throw new Error("A GPU kernel reported an error");
                 queued = 0;
@@ -941,7 +947,7 @@ async function runDemo(card, stopSignal, { manifest = card.dataset.manifest, not
         // device.lost. Let the loss notification supply its own message.
         if (error.name === "AbortError" && !signal.aborted) await yieldToPage();
         signal.throwIfAborted();
-        if (/\bdevice\]? (?:is |was )?lost\b|instance dropped error in getCompilationInfo/i.test(error.message)) {
+        if (/\bdevice\]? (?:is |was )?lost\b|VK_ERROR_DEVICE_LOST|instance dropped error in getCompilationInfo/i.test(error.message)) {
             lost.abort(new WebGPUDeviceLost(`WebGPU device lost during ${phase}. ${error.message}`));
             signal.throwIfAborted();
         }
@@ -973,7 +979,9 @@ async function runSelectedDemo(card, signal) {
     let recovered = false;
     for (;;) {
         try {
-            await runDemo(card, signal, { manifest: resident || card.dataset.manifest, resident: !!resident, notice });
+            await runDemo(card, signal, {
+                manifest: resident || card.dataset.manifest, resident: !!resident, notice, recovering: recovered,
+            });
             if (card.id !== "flux-klein") return;
             await waitForPrompt(card, signal, () => readPromptText(card));
             notice = undefined;
@@ -985,7 +993,10 @@ async function runSelectedDemo(card, signal) {
                 notice = "GPU memory is limited. Using staged FLUX…";
             } else if (error instanceof WebGPUDeviceLost && !recovered) {
                 recovered = true;
-                notice = "WebGPU device lost. Restarting…";
+                notice = "The GPU reset. Restarting the demo…";
+            } else if (error instanceof WebGPUDeviceLost && card.id === "hikari") {
+                console.error(error);
+                throw new Error("The GPU reset again while rendering. Press Start to retry or choose another scene.");
             } else {
                 throw error;
             }

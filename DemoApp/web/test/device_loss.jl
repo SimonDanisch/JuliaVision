@@ -13,6 +13,7 @@ function smoke_device_loss(url; electron_args=String[])
                 const request = GPUAdapter.prototype.requestDevice;
                 const adapter = GPU.prototype.requestAdapter;
                 const map = GPUBuffer.prototype.mapAsync;
+                const submit = GPUQueue.prototype.submit;
                 const compile = GPUDevice.prototype.createComputePipelineAsync;
                 const diagnostics = GPUShaderModule.prototype.getCompilationInfo;
                 let device;
@@ -39,6 +40,13 @@ function smoke_device_loss(url; electron_args=String[])
                         device.destroy();
                     }
                     return map.apply(this, args);
+                };
+                GPUQueue.prototype.submit = function (...args) {
+                    if (window.webgpuTest.failSubmit) {
+                        window.webgpuTest.failSubmit = false;
+                        throw new Error("vkQueueSubmit failed with VK_ERROR_DEVICE_LOST");
+                    }
+                    return submit.apply(this, args);
                 };
                 GPUDevice.prototype.createComputePipelineAsync = function (...args) {
                     if (window.webgpuTest.dropCompilation) {
@@ -86,6 +94,14 @@ function smoke_device_loss(url; electron_args=String[])
         @assert status() == "Complete" status()
         @assert evaluate("[window.webgpuTest.attempts, window.webgpuTest.compileDrops]") == [attempts + 2, 1]
         println("A dropped compilation instance opened a fresh device and produced an image")
+
+        attempts = evaluate("window.webgpuTest.attempts")
+        evaluate("window.webgpuTest.failSubmit = true; true")
+        start()
+        @assert timedwait(stop_disabled, 100; pollint=0.1) == :ok status()
+        @assert status() == "Complete" status()
+        @assert evaluate("window.webgpuTest.attempts") == attempts + 1
+        println("The Vulkan device-loss error recovered when submission failed before device.lost")
 
         evaluate("window.webgpuTest.hangReadback = true; true")
         start()
