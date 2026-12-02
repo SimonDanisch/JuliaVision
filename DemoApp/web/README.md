@@ -73,6 +73,8 @@ film project's `tools/chop.jl`. The capture traces frame 144’s original water
 level set directly and bakes the film's ripple texture and seafloor. It
 averages the whitewater fields to 5 cm voxels. It combines scattering
 fields before capture and uses 256-pixel OIDN tiles.
+Adapters that can bind a single 896 MiB storage buffer use the capture with
+a 128-pixel camera preview and full-resolution settled frames.
 
 To include Qwen, pass `--qwen-checkpoint DIR` with the checkpoint, its
 safetensors index, `config.json`, `tokenizer.json`, and `LICENSE` from
