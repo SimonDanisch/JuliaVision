@@ -770,8 +770,9 @@ async function runDemo(card, stopSignal, {
             phase = step.name;
             const submissions = step.name === "submit" || step.name === "replay";
             if (submissions) queued++;
-            const paced = cameraConfig && step.name === "replay";
-            const operation = paced ? webgpu.replayPaced(id, ...args, replayWindow) :
+            const pacedArgs = cameraConfig && submissions ?
+                (step.name === "submit" ? [[], ...args] : args) : null;
+            const operation = pacedArgs ? webgpu.replayPaced(id, ...pacedArgs, replayWindow) :
                 webgpu[step.name](id, ...args);
             const result = await awaitGPU(operation);
             signal.throwIfAborted();
