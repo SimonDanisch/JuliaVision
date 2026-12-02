@@ -202,13 +202,15 @@ function capture_files(root, id; text=false)
     end
     preview = text ? "" : "$poster?v=" * first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
     capture = JSON3.read(read(joinpath(root, manifest)))
-    features = String.(capture.features)
-    for (width, filename) in pairs(get(capture, :subgroup_variants, (;)))
+    features = String[capture.features...]
+    for spec in get(capture, :adapter_variants, ())
+        filename = spec.file
         basename(filename) == filename || error("Invalid WebGPU graph variant path: $filename")
         variant = JSON3.read(read(joinpath(root, filename)))
-        expected = parse(Int, String(width))
-        get(variant.requirements, :subgroup, nothing) == expected ||
-            error("$filename must target $expected-lane subgroups")
+        if haskey(spec, :subgroup)
+            get(variant.requirements, :subgroup, nothing) == spec.subgroup ||
+                error("$filename must target $(spec.subgroup)-lane subgroups")
+        end
         append!(features, String.(variant.features))
     end
     if id == "hikari" || startswith(id, "hikari-")

@@ -12,8 +12,9 @@ include("hikari_breeze.jl")
 include("hikari_maelstrom.jl")
 include("sam2_demo.jl")
 
-function capture_demo(output, demo; weights_url=nothing, filename=demo.id * ".json", browser_session=nothing)
-    compile_runner(output, filename; memory=demo.memory, weights_url, browser_session,
+function capture_demo(output, demo; weights_url=nothing, filename=demo.id * ".json",
+                      browser_session=nothing, max_heap_size=128<<20)
+    compile_runner(output, filename; memory=demo.memory, max_heap_size, weights_url, browser_session,
                    match_subgroup=demo.id == "sam2") do capture, device
         image = demo.run(capture, device)
         length(Set(image)) > 16 || error("$(demo.id) produced a flat image")

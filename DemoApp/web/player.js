@@ -702,10 +702,13 @@ async function loadCapture(manifest, signal) {
     }
 
     const capture = await read(manifest);
-    if (!capture.subgroup_variants) return capture;
+    if (!capture.adapter_variants?.length) return capture;
     const adapter = await waitForGPU(navigator.gpu.requestAdapter(), signal);
-    const alternate = capture.subgroup_variants[adapter?.info?.subgroupMaxSize];
-    return alternate ? read(alternate) : capture;
+    if (!adapter) return capture;
+    const alternate = capture.adapter_variants.find(({ subgroup, limits = {} }) =>
+        (subgroup === undefined || adapter.info?.subgroupMaxSize === subgroup) &&
+        Object.entries(limits).every(([name, value]) => adapter.limits[name] >= value));
+    return alternate ? read(alternate.file) : capture;
 }
 
 async function runDemo(card, stopSignal, {

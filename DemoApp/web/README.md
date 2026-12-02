@@ -30,6 +30,9 @@ The camera traces through a real GRMHD snapshot, including light bending and
 Doppler shifts. The default camera stays outside the plasma volume.
 The Breeze scene traces the BOMEX cloud field. The Maelstrom scene replays
 frame 144 of a whirlpool simulation, including foam, bubbles, and spray.
+Studio uses a single 512 MiB storage buffer when the adapter supports it.
+This keeps the scene and materials the same and renders the glass sphere
+correctly in Chrome on Apple GPUs.
 
 ## Build and preview
 
@@ -80,9 +83,9 @@ portable decode plan and browser assets.
 Select `bonsai` to build Bonsai 2 27B, or pass `--bonsai` to include it in the
 full export. The exporter loads BonsaiRunner's checkpoint artifacts and emits the
 Mantle decode plan for the build adapter's subgroup width. SAM 2, Qwen, and
-Bonsai record this width in their manifests. The page selects a matching
-`subgroup_variants` entry when one is available. The same stored weights can
-serve both widths. Bonsai also needs 512-invocation workgroups and enough
+Bonsai record this width in their manifests. The page selects an
+`adapter_variants` entry by subgroup width or device limits. The same stored
+weights can serve both widths. Bonsai also needs 512-invocation workgroups and enough
 memory for the 7 GiB heap. The browser fetches checksum-verified byte ranges
 from Prism's pinned GGUF and can cache them for later runs.
 
