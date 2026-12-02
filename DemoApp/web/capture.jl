@@ -45,7 +45,7 @@ packs emitted by this build.
 """
 function compile_runner(run, root, filename; memory, max_heap_size=128<<20,
                         portable_compute=true, weight_ranges=Dict{String,NamedTuple}(),
-                        weights_url=nothing)
+                        weights_url=nothing, browser_session=nothing, match_subgroup=false)
     mkpath(joinpath(root, "store"))
     ext = Base.get_extension(Mantle, :MantleWebGPUExt)
     ext === nothing && error("The Mantle checkout must provide the Bonito WebGPU extension")
@@ -56,10 +56,17 @@ function compile_runner(run, root, filename; memory, max_heap_size=128<<20,
     capture = Capture(root; weight_ranges, external_buffer=pack)
     device = nothing
     try
-        device = Mantle.webgpudevice(; memory, max_heap_size, portable_compute, record_call=capture)
+        options = (; memory, max_heap_size, portable_compute, record_call=capture)
+        device = isnothing(browser_session) ? Mantle.webgpudevice(; options...) :
+            Mantle.webgpudevice(browser_session; options...)
         requirements = run(capture, device)
+        if match_subgroup
+            width = Mantle.caps(device).subgroup
+            width > 0 || error("This graph export requires WebGPU subgroups")
+            requirements = merge(something(requirements, (;)), (; subgroup=width))
+        end
         Mantle.waitidle(device)
-        save_capture(capture, device, filename; requirements)
+        save_capture(capture, device, filename; requirements, portable_compute)
         @info "Compiled WebGPU runner" filename calls=length(capture.steps) adapter=Mantle.devicename(device)
         return root
     finally
@@ -184,7 +191,7 @@ has_gate(x::Union{Tuple,AbstractVector}, counted) = any(y -> has_gate(y, counted
 has_gate(x::AbstractDict, counted) =
     (haskey(x, "gate") && haskey(x, "counter") == counted) || any(y -> has_gate(y, counted), values(x))
 
-function save_capture(c, device, filename; requirements=nothing)
+function save_capture(c, device, filename; requirements=nothing, portable_compute=isnothing(requirements))
     heap_index = findfirst(s -> s.name == "createHeaps", c.steps)
     heap_step = c.steps[heap_index]
     heap_count = length(heap_step.args[1])
@@ -199,7 +206,7 @@ function save_capture(c, device, filename; requirements=nothing)
     end
     c.steps[heap_index] = merge(heap_step, (; args=(heap_step.args..., sources)))
     open(joinpath(c.root, filename), "w") do io
-        JSON3.write(io, (; version=1, features=sort!(collect(c.features)), requirements, steps=c.steps))
+        JSON3.write(io, (; version=1, features=sort!(collect(c.features)), requirements, portable_compute, steps=c.steps))
     end
     return filename
 end

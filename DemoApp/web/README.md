@@ -79,8 +79,10 @@ portable decode plan and browser assets.
 
 Select `bonsai` to build Bonsai 2 27B, or pass `--bonsai` to include it in the
 full export. The exporter loads BonsaiRunner's checkpoint artifacts and emits the
-Mantle decode plan for the build adapter's subgroup width. The visitor's adapter
-must support the matching subgroup width, 512-invocation workgroups, and enough
+Mantle decode plan for the build adapter's subgroup width. SAM 2, Qwen, and
+Bonsai record this width in their manifests. The page selects a matching
+`subgroup_variants` entry when one is available. The same stored weights can
+serve both widths. Bonsai also needs 512-invocation workgroups and enough
 memory for the 7 GiB heap. The browser fetches checksum-verified byte ranges
 from Prism's pinned GGUF and can cache them for later runs.
 

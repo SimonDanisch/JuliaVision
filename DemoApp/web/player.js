@@ -692,6 +692,22 @@ function readPromptText(card) {
 
 class ResidentHeapError extends Error {}
 
+async function loadCapture(manifest, signal) {
+    async function read(name) {
+        const response = await fetchDemoFile(new URL(name, root), { signal, cache: "no-cache" });
+        if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
+        const capture = await response.json();
+        if (capture.version !== 1) throw new Error("Unsupported demo export version");
+        return capture;
+    }
+
+    const capture = await read(manifest);
+    if (!capture.subgroup_variants) return capture;
+    const adapter = await waitForGPU(navigator.gpu.requestAdapter(), signal);
+    const alternate = capture.subgroup_variants[adapter?.info?.subgroupMaxSize];
+    return alternate ? read(alternate) : capture;
+}
+
 async function runDemo(card, stopSignal, {
     manifest = card.dataset.manifest, notice = "Downloading demo…", resident = false, recovering = false,
 } = {}) {
@@ -710,10 +726,7 @@ async function runDemo(card, stopSignal, {
     const awaitGPU = operation => waitForGPU(operation, signal, () => { abandonedGPU = true; });
     try {
         showStatus(card, notice, true);
-        const response = await fetchDemoFile(new URL(manifest, root), { signal, cache: "no-cache" });
-        if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
-        const capture = await response.json();
-        if (capture.version !== 1) throw new Error("Unsupported demo export version");
+        const capture = await loadCapture(manifest, signal);
         const textConfig = capture.steps.find(step => step.name === "text")?.args;
         const fluxConfig = capture.steps.find(step => step.name === "fluxConfig")?.args;
         let textPrompt, readTextPrompt;
@@ -742,7 +755,7 @@ async function runDemo(card, stopSignal, {
             limits.maxBufferSize = limits.maxStorageBufferBindingSize = heaps[1];
             limits.maxStorageBuffersPerShaderStage = heaps[0].length + 1;
         }
-        const opening = webgpu.open(undefined, features, 1, !requirements, {
+        const opening = webgpu.open(undefined, features, 1, capture.portable_compute ?? !requirements, {
             features: capture.features, limits, subgroup: requirements?.subgroup,
         }).then(info => {
             if (signal.aborted) webgpu.close(info.id, false);

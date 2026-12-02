@@ -10,15 +10,15 @@ function bonsai_ranges(file, url, upload_chunk)
     return ranges
 end
 
-function export_bonsai(root; weights_url=nothing)
+function export_bonsai(root; weights_url=nothing, filename="bonsai.json", browser_session=nothing)
     checkpoint = DNNKernels.readgguf(BonsaiRunner.checkpointpath())
     extension = Base.get_extension(Mantle, :MantleWebGPUExt)
     weight_ranges = bonsai_ranges(checkpoint, BonsaiRunner.CHECKPOINT_URL, extension.UPLOAD_CHUNK)
     context = 256
     # One gated delta workgroup processes a complete 128-column head.
     group = 128 * DNNKernels.GDN_LANES
-    compile_runner(root, "bonsai.json"; memory=7<<30, max_heap_size=typemax(Int),
-                   portable_compute=false, weight_ranges, weights_url) do capture, device
+    compile_runner(root, filename; memory=7<<30, max_heap_size=2<<30, portable_compute=false,
+                   weight_ranges, weights_url, browser_session, match_subgroup=true) do capture, device
         model = BonsaiRunner.Bonsai2(checkpoint.path; device, context)
         try
             Mantle.flush!(device)
@@ -47,7 +47,7 @@ function export_bonsai(root; weights_url=nothing)
                     start, position, reset, last=length(capture.steps), context, eos=model.tokenizer.eos,
                     tokenizer=asset(capture, codeunits(JSON3.write(tokenizer)), "json")))
                 requirements = (; maxComputeInvocationsPerWorkgroup=group, maxComputeWorkgroupSizeX=group)
-                return (; limits=requirements, subgroup=Int(model.caps.subgroup))
+                return (; limits=requirements)
             finally
                 close(session)
             end

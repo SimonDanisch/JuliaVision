@@ -37,12 +37,13 @@ function qwen_web_weights(native, device)
     end
 end
 
-function capture_qwen(root, checkpoint; weights_url=nothing)
+function capture_qwen(root, checkpoint; weights_url=nothing, filename="qwen.json", browser_session=nothing)
     Q = Qwen35Experiment
     # The source checkpoint is read and quantized at build time.
     native = Q.loadmodel(checkpoint; quantize=:q4k, device=Mantle.Device())
     try
-        compile_runner(root, "qwen.json"; memory=QWEN_MEMORY, weights_url) do capture, device
+        compile_runner(root, filename; memory=QWEN_MEMORY, weights_url, browser_session,
+                       match_subgroup=true) do capture, device
             model = qwen_web_weights(native, device)
             close(native)
             try

@@ -202,6 +202,15 @@ function capture_files(root, id; text=false)
     end
     preview = text ? "" : "$poster?v=" * first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
     capture = JSON3.read(read(joinpath(root, manifest)))
+    features = String.(capture.features)
+    for (width, filename) in pairs(get(capture, :subgroup_variants, (;)))
+        basename(filename) == filename || error("Invalid WebGPU graph variant path: $filename")
+        variant = JSON3.read(read(joinpath(root, filename)))
+        expected = parse(Int, String(width))
+        get(variant.requirements, :subgroup, nothing) == expected ||
+            error("$filename must target $expected-lane subgroups")
+        append!(features, String.(variant.features))
+    end
     if id == "hikari" || startswith(id, "hikari-")
         camera = findfirst(step -> step.name == "camera", capture.steps)
         motion = camera === nothing ? nothing : get(capture.steps[camera].args, :motion, nothing)
@@ -214,7 +223,7 @@ function capture_files(root, id; text=false)
         end
     end
     resources = resource_summary(root, manifest, capture.steps)
-    return (; poster=preview, manifest, resources, features=String.(capture.features))
+    return (; poster=preview, manifest, resources, features=unique!(features))
 end
 
 function export_page(output; selected=nothing)
