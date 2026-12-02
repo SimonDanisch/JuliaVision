@@ -63,12 +63,12 @@ For Breeze, pass `--breeze-volume FILE` with RayDemo's
 `Volumes/bomex_1024.nanovdb`. The capture preserves the original cloud density
 and camera position.
 
-For Maelstrom, pass `--maelstrom-frame DIR --maelstrom-mesher FILE` with the
-four NanoVDB fields from one saved simulation frame and the film project's
-`tools/nanosurface_mesh.jl`. The capture meshes the water at 20 cm and
-averages the whitewater fields to 5 cm voxels for the browser. It combines
-the whitewater scattering fields before capture and uses 256-pixel OIDN
-tiles. Both scenes are published with the capture archive.
+For Maelstrom, pass `--maelstrom-frame DIR --maelstrom-chop FILE` with the
+four NanoVDB fields and `ready.json` from one saved simulation frame. Use the
+film project's `tools/chop.jl`. The capture traces frame 144’s original water
+level set directly and bakes the film's ripple texture and seafloor. It
+averages the whitewater fields to 5 cm voxels. It combines scattering
+fields before capture and uses 256-pixel OIDN tiles.
 
 To include Qwen, pass `--qwen-checkpoint DIR` with the checkpoint, its
 safetensors index, `config.json`, `tokenizer.json`, and `LICENSE` from

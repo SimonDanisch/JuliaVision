@@ -27,6 +27,8 @@ function smoke_hikari_scenes(url)
                 for (const manifest of presets) {
                     picker.value = manifest;
                     const id = manifest.replace('.json', '');
+                    const {steps} = await fetch(manifest).then(response => response.json());
+                    const firstDenoise = steps.find(step => step.name === 'camera').args.initial_samples;
                     picker.dispatchEvent(new Event('change', {bubbles:true}));
                     await poster.decode();
                     if (poster.hidden || !canvas.hidden || !poster.src.includes(id + '.png?')) {
@@ -49,19 +51,20 @@ function smoke_hikari_scenes(url)
                     watch.observe(card.querySelector('[role=status]'), {childList:true, subtree:true});
                     stop.click();
                     if (!picker.disabled) throw new Error('Scene selection must wait for Stop');
-                    const end = Date.now() + 180000;
-                    while (stop.dataset.running === 'true' && (parseInt(status()) || 0) < 14 && Date.now() < end) await pause();
+                    const end = Date.now() + (id === 'hikari-maelstrom' ? 600_000 : 180_000);
+                    const progressive = firstDenoise + 10;
+                    while (stop.dataset.running === 'true' && (parseInt(status()) || 0) < progressive && Date.now() < end) await pause();
                     watch.disconnect();
-                    if ((parseInt(status()) || 0) < 14 || canvas.hidden ||
+                    if ((parseInt(status()) || 0) < progressive || canvas.hidden ||
                         canvas.width !== 512 || canvas.height !== 512 ||
                         viewport.clientWidth !== width || viewport.clientHeight !== height) {
                         throw new Error(id + ' failed to render: ' + status());
                     }
-                    for (const samples of [1, 4]) {
+                    for (const samples of [1, firstDenoise]) {
                         if (!stages.has(samples + ' samples per pixel'))
                             throw new Error(id + ' missed the ' + samples + '-sample frame');
                     }
-                    timings.push([id, stages.get('1 samples per pixel'), stages.get('4 samples per pixel')]);
+                    timings.push([id, stages.get('1 samples per pixel'), stages.get(firstDenoise + ' samples per pixel')]);
                     frames.push(canvas.toDataURL());
                     if (id === 'hikari-breeze' || id === 'hikari-maelstrom') {
                         viewport.dispatchEvent(new WheelEvent('wheel', {deltaY:160, cancelable:true}));

@@ -23,7 +23,7 @@ const HIKARI_SCENES = (
         detail="Path trace sunlight scattering through a cloud field from the BOMEX atmospheric simulation.",
         source="https://github.com/SimonDanisch/RayDemo/blob/ffd4d1fc99014306138ef3102e307a6329fc69f1/Volumes/cloud_bomex.jl"),
     (; id="hikari-maelstrom", title="Maelstrom",
-        detail="Path trace a frozen Maelstrom.jl whirlpool with simulated foam, bubbles, and spray.",
+        detail="Path trace a Maelstrom.jl simulation frame directly from its NanoVDB water surface.",
         source=""),
     (merge(s, (; source="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/$(s.model)"))
      for s in HIKARI_GLTF_SCENES)...,

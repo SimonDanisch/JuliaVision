@@ -24,7 +24,7 @@ end
 
 function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothing,
                blackhole_film=nothing, blackhole_snapshot=nothing,
-               breeze_volume=nothing, maelstrom_frame=nothing, maelstrom_mesher=nothing,
+               breeze_volume=nothing, maelstrom_frame=nothing, maelstrom_chop=nothing,
                qwen_checkpoint=nothing, bonsai=false, weights_url=nothing)
     root = abspath(output)
     specs = DEMOS
@@ -41,8 +41,8 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
     isempty(selected) && error("Select at least one demo")
     (blackhole_film === nothing) == (blackhole_snapshot === nothing) ||
         throw(ArgumentError("Supply both --blackhole-film and --blackhole-snapshot"))
-    (maelstrom_frame === nothing) == (maelstrom_mesher === nothing) ||
-        throw(ArgumentError("Supply both --maelstrom-frame and --maelstrom-mesher"))
+    (maelstrom_frame === nothing) == (maelstrom_chop === nothing) ||
+        throw(ArgumentError("Supply both --maelstrom-frame and --maelstrom-chop"))
     gltf_specs = if gltf_scenes !== nothing && "hikari" in selected
         map(preset -> gltf_demo(preset, gltf_scenes), HIKARI_GLTF_SCENES)
     else
@@ -57,7 +57,7 @@ function build(output; selected=nothing, sam2_export=nothing, gltf_scenes=nothin
     breeze_specs = breeze_volume !== nothing && "hikari" in selected ?
         (breeze_demo(abspath(breeze_volume)),) : ()
     maelstrom_specs = maelstrom_frame !== nothing && "hikari" in selected ?
-        (maelstrom_demo(abspath(maelstrom_frame), abspath(maelstrom_mesher)),) : ()
+        (maelstrom_demo(abspath(maelstrom_frame), abspath(maelstrom_chop)),) : ()
     for demo in (filter(d -> d.id in selected, specs)..., gltf_specs..., blackhole_specs...,
                  breeze_specs..., maelstrom_specs...)
         Base.invokelatest(capture_demo, root, demo; weights_url)
@@ -85,7 +85,7 @@ function main(args)
     blackhole_snapshot = nothing
     breeze_volume = nothing
     maelstrom_frame = nothing
-    maelstrom_mesher = nothing
+    maelstrom_chop = nothing
     qwen_checkpoint = nothing
     bonsai = false
     weights_url = nothing
@@ -108,8 +108,8 @@ function main(args)
             breeze_volume = popfirst!(args)
         elseif flag == "--maelstrom-frame"
             maelstrom_frame = popfirst!(args)
-        elseif flag == "--maelstrom-mesher"
-            maelstrom_mesher = popfirst!(args)
+        elseif flag == "--maelstrom-chop"
+            maelstrom_chop = popfirst!(args)
         elseif flag == "--qwen-checkpoint"
             qwen_checkpoint = popfirst!(args)
         elseif flag == "--weights-url"
@@ -121,7 +121,7 @@ function main(args)
     isempty(args) && error("Usage: julia --project=. DemoApp/web/build.jl [OPTIONS] OUTPUT [DEMO...]")
     output = popfirst!(args)
     build(output; selected=isempty(args) ? nothing : args, sam2_export, gltf_scenes,
-          blackhole_film, blackhole_snapshot, breeze_volume, maelstrom_frame, maelstrom_mesher,
+          blackhole_film, blackhole_snapshot, breeze_volume, maelstrom_frame, maelstrom_chop,
           qwen_checkpoint, bonsai, weights_url)
 end
 

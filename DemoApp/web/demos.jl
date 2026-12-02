@@ -39,7 +39,7 @@ end
 function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, target=STUDIO_TARGET,
                 fov=STUDIO_FOV, min_eye_radius=0f0, camera_exclusion_box=nothing,
                 max_depth=24, has_infinite_lights=false, sensor=nothing,
-                denoise_tilesize=HIKARI_RESOLUTION)
+                denoise_tilesize=HIKARI_RESOLUTION, first_denoise_samples=4, exposure=1f0)
     scene = scene_builder(device)
     film, camera = studio_film(device, HIKARI_RESOLUTION; eye, target, fov)
     integrator = Hikari.VolPath(; samples=1, max_depth)
@@ -49,7 +49,7 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
         sample!() = Hikari.render!(integrator, scene, film, camera; samples=1, finalize_framebuffer=false)
         sample!()
         Hikari.finalize_film!(integrator, film)
-        frame!(c, Hikari.postprocess!(film; wait=false); channels=4, samples=1)
+        frame!(c, Hikari.postprocess!(film; exposure, wait=false); channels=4, samples=1)
 
         denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=denoise_tilesize)
         filtered = similar(film.framebuffer)
@@ -65,14 +65,13 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
                 OIDNRunner.denoise!(denoiser, filtered, film.framebuffer, film.albedo, film.normal; clean_aux=true)
                 copyto!(film.framebuffer, filtered)
             end
-            return Hikari.postprocess!(film; wait=false)
+            return Hikari.postprocess!(film; exposure, wait=false)
         end
         # Build the plans and initialize readback before recording repeatable passes.
-        for _ in 1:3
+        for _ in 2:first_denoise_samples
             sample!()
         end
-        image = frame!(c, pixels!(true); channels=4, samples=4)
-        # The first four samples stay live in the browser until the camera moves.
+        image = frame!(c, pixels!(true); channels=4, samples=first_denoise_samples)
         marker = length(c.steps) + 1
         push!(c.steps, (; name="camera", args=nothing))
         reset = length(c.steps)
@@ -102,7 +101,8 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
         frame!(c, pixels!(true); channels=4)
         c.steps[marker] = (; name="camera", args=(; reset, sample, guides, preview, denoise,
             last=length(c.steps), matrices, eye=Tuple(eye), target=Tuple(target), fov,
-            min_eye_radius, camera_exclusion_box, initial_samples=4))
+            min_eye_radius, camera_exclusion_box, initial_samples=first_denoise_samples,
+            first_denoise_samples))
         @assert all(step -> step.name in ("submit", "replay", "finish", "readBuffer", "frame"),
                     @view c.steps[reset+1:end])
         return image

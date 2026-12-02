@@ -563,14 +563,15 @@ async function runHikari(card, camera, config, steps, loadStep, execute, signal)
     };
     let samples = config.initial_samples ?? 0;
     let revision = samples ? 0 : -1;
-    let nextDenoise = samples ? samples + 10 : 4;
+    const firstDenoise = config.first_denoise_samples ?? 4;
+    let nextDenoise = samples ? samples + 10 : firstDenoise;
     while (true) {
         signal.throwIfAborted();
         if (revision !== camera.revision) {
             revision = camera.revision;
             if (revision > 0) showStatus(card, "Moving camera…");
             samples = 0;
-            nextDenoise = 4;
+            nextDenoise = firstDenoise;
             await play(reset, sample);
         }
         if (samples < nextDenoise) {
@@ -580,7 +581,7 @@ async function runHikari(card, camera, config, steps, loadStep, execute, signal)
                 await play(preview, denoise, revision, samples);
             }
         } else if (camera.settled) {
-            if (nextDenoise === 4) await play(guides, preview);
+            if (nextDenoise === firstDenoise) await play(guides, preview);
             if (camera.revision === revision) await play(denoise, last, revision, samples);
             nextDenoise += 10;
         }

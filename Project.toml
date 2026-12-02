@@ -75,5 +75,5 @@ RIFERunner = {path = "RIFERunner"}
 SAM2Runner = {path = "SAM2Runner"}
 WhisperRunner = {path = "WhisperRunner"}
 Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
-Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "fda56c8f6176b7e3fea051d1a77d087343f1992c"}
+Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "7030643c861b701c89d299f441d8a1252ea0c64b"}
 Metal = {url = "https://github.com/JuliaGPU/Metal.jl", rev = "main"}
