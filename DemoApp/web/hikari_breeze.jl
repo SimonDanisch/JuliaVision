@@ -39,7 +39,7 @@ function breeze_demo(cloud::Hikari.NanoVDBMedium)
         boundary = GeometryBasics.normal_mesh(GeometryBasics.Rect3f(lo, extent))
         push!(world, boundary, Hikari.MediumInterface(Hikari.NullMaterial(); inside=cloud))
         lights = Hikari.sunsky_to_envlight(; direction=Vec3f(1, 2, 8),
-            intensity=2f0, turbidity=3f0, ground_enabled=false)
+            intensity=2f0, turbidity=3f0, below_horizon=:horizon)
         foreach(light -> push!(world, light), lights)
         Hikari.sync!(world)
         return world
@@ -48,7 +48,7 @@ function breeze_demo(cloud::Hikari.NanoVDBMedium)
     target = Point3f(0, 0, extent[3])
     sensor = Hikari.PixelSensor(; iso=100, whitebalance=6500)
     run = (c, d) -> hikari(c, d; scene_builder=scene, eye, target, fov=31f0,
-        max_depth=100, has_infinite_lights=true, sensor,
+        max_depth=100, has_infinite_lights=true, sensor, first_denoise_samples=14,
         camera_exclusion_box=(Tuple(lo), Tuple(hi)))
     return (; id="hikari-breeze", memory=768<<20, run)
 end

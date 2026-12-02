@@ -103,7 +103,7 @@ function maelstrom_demo(frame, recipe::Module)
         floor = normal_mesh(Rect3f(Point3f(-200, -200, deep - 0.15f0), Vec3f(400, 400, 0.1f0)))
         push!(world, floor, Hikari.Diffuse(; color=(0.02f0, 0.025f0, 0.025f0)))
         lights = Hikari.sunsky_to_envlight(; direction=Vec3f(0.35, -0.6, 0.7),
-            intensity=1f0, turbidity=3f0, ground_enabled=false)
+            intensity=1f0, turbidity=3f0, below_horizon=:horizon)
         foreach(light -> push!(world, light), lights)
         Hikari.sync!(world)
         return world

@@ -36,7 +36,8 @@ frame 144 of a whirlpool simulation, including foam, bubbles, and spray.
 Use the active Julia project with the MantleToolbox runners, Hikari, Bonito,
 ElectronCall, MeshIO, RayMakie, ImageFiltering, and WebGPU checkouts of Mantle
 and Lava. Mantle needs the `record_call` and `max_heap_size` options to export
-the commands.
+the commands. For Breeze and Maelstrom, use Hikari's `sd/webgpu-pages` branch
+with support for `below_horizon=:horizon`.
 
 ```sh
 julia --project=. /path/to/MantleToolbox.jl/DemoApp/web/build.jl /tmp/mantle-toolbox-pages
