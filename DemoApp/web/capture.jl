@@ -114,6 +114,7 @@ end
 
 encode(c::Capture, bytes::Vector{UInt8}) = asset(c, bytes, "bin")
 encode(c::Capture, values::Union{AbstractVector,Tuple}) = map(x -> encode(c, x), collect(values))
+encode(c::Capture, values::NamedTuple) = map(x -> encode(c, x), values)
 encode(c::Capture, values::AbstractDict) = Dict(k => encode(c, v) for (k,v) in values)
 encode(::Capture, value) = value
 

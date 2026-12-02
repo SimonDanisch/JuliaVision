@@ -144,10 +144,10 @@ julia --project=. /path/to/MantleToolbox.jl/DemoApp/web/build.jl \
 ```
 
 Julia loads the usual artifacts and emits all WGSL on the build machine. The
-browser creates pipelines for its own GPU and replays the captured commands.
-The page needs no Julia server or Wasm. A runner with host decisions that depend
-on GPU readbacks needs those decisions implemented in the browser before taking
-variable inputs.
+browser creates pipelines for its GPU and prepares the exported Mantle plans.
+The page calls those plans through Mantle's WebGPU executor, which also accepts
+calls from Wasm. A runner with host decisions that depend on GPU readbacks needs
+those decisions implemented in the browser before taking variable inputs.
 
 GitHub release artifact downloads lack the CORS headers needed for browser
 fetches. The export stores the actual GPU upload bytes and WGSL as content-addressed

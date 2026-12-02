@@ -3,8 +3,9 @@ const methods = new Set([
     "createBuffer", "createHeaps", "createReadback", "destroyBuffer", "writeBuffer",
     "readBuffer", "readMapped", "createPipeline", "createComputePipelines", "createRenderPipeline",
     "createAttachment", "createTexture", "uploadTexture", "retireTextures", "record", "forget",
-    "submit", "replay", "finish",
+    "submit", "replay", "runGraph", "finish",
 ]);
+const submissionMethods = new Set(["submit", "replay", "runGraph"]);
 let executorPromise;
 let cachePromise;
 const archivesByRun = new WeakMap();
@@ -782,17 +783,30 @@ async function runDemo(card, stopSignal, {
         let selectedPoints, prompt, scores;
         let promptIndex, promptLimit;
         const replayWindow = cameraConfig && recovering ? 1 : cameraConfig?.motion ? 2 : 8;
+        let preparedGraphs = new WeakMap();
         async function execute(step, args, shouldContinue) {
             if (!methods.has(step.name)) throw new Error(`Unsupported GPU command ${step.name}`);
             signal.throwIfAborted();
             phase = step.name;
-            const submissions = step.name === "submit" || step.name === "replay";
+            const submissions = submissionMethods.has(step.name);
             if (submissions) queued++;
-            const pacedArgs = cameraConfig && submissions ?
-                (step.name === "submit" ? [[], ...args] : args) : null;
-            const maxCommands = !recovering && camera?.settled ? 32 : 16;
-            const operation = pacedArgs ? webgpu.replayPaced(id, ...pacedArgs, replayWindow, shouldContinue, maxCommands) :
-                webgpu[step.name](id, ...args);
+            let operation;
+            if (submissions) {
+                let graph = preparedGraphs.get(args);
+                if (!graph) {
+                    const description = step.name === "runGraph" ? args[0] : webgpu.submissionGraph(step.name, args);
+                    graph = webgpu.prepareGraph(id, description);
+                    preparedGraphs.set(args, graph);
+                }
+                const options = cameraConfig ? {
+                    batchesPerFence: replayWindow, shouldContinue,
+                    maxCommands: !recovering && camera?.settled ? 32 : 16,
+                } : step.name === "submit" ? { maxCommands: Infinity } : undefined;
+                operation = webgpu.callGraph(graph, [], options);
+            } else {
+                operation = webgpu[step.name](id, ...args);
+                if (step.name === "record" || step.name === "forget") preparedGraphs = new WeakMap();
+            }
             const result = await awaitGPU(operation);
             signal.throwIfAborted();
             if (["finish", "readBuffer", "readMapped"].includes(step.name)) queued = 0;

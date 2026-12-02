@@ -131,7 +131,7 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
             last, motion, matrices, eye=Tuple(eye), target=Tuple(target), fov,
             min_eye_radius, camera_exclusion_box, initial_samples=first_denoise_samples,
             first_denoise_samples))
-        @assert all(step -> step.name in ("submit", "replay", "finish", "readBuffer", "frame"),
+        @assert all(step -> step.name in ("submit", "runGraph", "finish", "readBuffer", "frame"),
                     @view c.steps[reset+1:end])
         return image
     finally
