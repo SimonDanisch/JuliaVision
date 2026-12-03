@@ -1,10 +1,16 @@
 # MantleToolbox.jl
 
-Neural networks and image kernels on the GPU, from Julia, through
-[Lava](https://github.com/SimonDanisch/Lava.jl) and Mantle: one SPIR-V module per
-kernel for every Vulkan driver, measured on NVIDIA and AMD. A graph runtime
-for models exported from PyTorch, the image kernels around them, and one package
-per model whose job is to have no cold start.
+MantleToolbox collects GPU algorithms, kernels, and model runners for Julia, built
+on [Mantle](https://github.com/SimonDanisch/Mantle.jl). It includes image filtering,
+meshing, a graph runtime for models exported from PyTorch, and model runners for
+images, video, speech, text, and 3D.
+
+> [!TIP]
+> **[Try the live WebGPU demos](https://simondanisch.github.io/MantleToolbox.jl/)**
+>
+> Path trace interactive scenes with Hikari, segment an image with SAM 2.1, or
+> generate text with Qwen3.5 and Bonsai 2 27B. The demos run on your GPU in a
+> WebGPU browser.
 
 Every picture below was made by these packages on one Radeon 8060S, and the inputs
 too: Qwen-Image drew them, and the other models took it from there.
@@ -52,8 +58,10 @@ too: Qwen-Image drew them, and the other models took it from there.
 | [`MatAnyoneRunner`](MatAnyoneRunner/README.md) | MatAnyone2: carries a mask through a clip as an alpha matte | **non-commercial** |
 | [`DepthAnythingRunner`](DepthAnythingRunner/README.md) | Depth Anything V2 Small: monocular depth | Apache-2.0 |
 | [`PPOCRRunner`](PPOCRRunner/README.md) | PP-OCRv6: text lines, what they say, and which way up a page is | Apache-2.0 |
+| [`PPDocLayoutRunner`](PPDocLayoutRunner/README.md) | PP-DocLayoutV3: detect document regions and reading order | Apache-2.0 |
 | [`UVDocRunner`](UVDocRunner/README.md) | UVDoc: straighten curved document pages | Apache-2.0 |
 | [`NeuralLUTRunner`](NeuralLUTRunner/README.md) | Image-Adaptive 3D LUT: a colour grade predicted per frame | Apache-2.0 |
+| [`OIDNRunner`](OIDNRunner/README.md) | Open Image Denoise: denoise rendered images and their albedo and normal guides | Apache-2.0 |
 | [`RIFERunner`](RIFERunner/README.md) | RIFE 4.26: frame interpolation | MIT |
 | [`BasicVSRRunner`](BasicVSRRunner/README.md) | BasicVSR++: 4x video upscaling | Apache-2.0 |
 | [`Hunyuan3DRunner`](Hunyuan3DRunner/README.md) | Hunyuan3D-2.1 shape: a mesh from one picture | **non-commercial** |
@@ -61,34 +69,21 @@ too: Qwen-Image drew them, and the other models took it from there.
 | [`KokoroRunner`](KokoroRunner/README.md) | Kokoro-82M: text to speech, 54 voices | Apache-2.0 |
 | [`BonsaiRunner`](BonsaiRunner/README.md) | Ternary Bonsai 2 27B: a language model in 1.58 bits | see upstream |
 | [`HorizonRunner`](HorizonRunner/README.md) | K2 Horizon 32B: Q4_K_M generation, graphs/tokenizer/weights as lazy artifacts | Apache-2.0 |
-| [`Trellis2Runner`](Trellis2Runner/README.md) | TRELLIS.2: image to textured mesh; ported, no published assets yet | see upstream |
-| [`FluxKleinRunner`](FluxKleinRunner/README.md) | FLUX.2-klein 4B and 9B: text to image and multi-reference editing in 4 steps; graphs exported locally, bf16 weights read from the Hugging Face checkpoint, int8 for the 9B | Apache-2.0 (4B); 9B weights are **non-commercial** |
-
-Not ported yet, each a package that loads and precompiles with nothing to run:
-
-| package | what it will do | what it waits for |
-|---|---|---|
-| `ProPainterRunner` | object removal in video (**non-commercial**) | flow-guided propagation, windowed temporal attention |
-| `DemucsRunner` | stem separation | an on-device STFT inside the graph |
-| `DeepFilterRunner` | voice denoising | the complex STFT front end, an ERB filterbank |
-| `ZImageRunner` | text to image, Z-Image-Turbo 6B | `group_norm`, a VAE decoder |
-| `QwenImageEditRunner` | instruction edits, Qwen-Image-Edit-2511 | 57 GB of weights; an int4 dequant in the GEMM epilogue |
-
-Four of these are audio models, and `MantleToolbox` is not where a speech
-recogniser belongs. Renaming is a separate job from porting.
+| [`Qwen3EmbeddingRunner`](Qwen3EmbeddingRunner/README.md) | Qwen3-Embedding-0.6B: text embeddings for retrieval | Apache-2.0 |
+| [`Trellis2Runner`](Trellis2Runner/README.md) | TRELLIS.2: image to textured mesh | see upstream |
 
 The repository itself has no LICENSE file yet. The pictures on this page start
 from Qwen-Image 2.1, whose licence is for non-commercial research use.
 
 ## Getting started
 
-Clone this repository and [Lava](https://github.com/SimonDanisch/Lava.jl) and
-`Pkg.develop` the packages you want into one environment; `[sources]` in each
-`Project.toml` says where Lava lives, since it is not in the General registry.
+From the MantleToolbox checkout, start Julia with `julia --project=.` and run
+`import Pkg; Pkg.instantiate()`. The project resolves the GPU stack and the
+runner packages together.
 
 ```julia
-using SAM2Runner, FileIO
-img  = permutedims(load("fox.jpg"))                     # (W, H): x first
+using SAM2Runner
+# img[x, y] is a width-first RGB image.
 mask = segment(img, [(0.5, 0.55)])                      # one click, normalized
 mask = segment(img, [(0.3, 0.4), (0.8, 0.9, false)])    # include, and exclude
 ```
@@ -261,6 +256,21 @@ MatAnyone still needs a quiet machine: ±322% spread at 11% clock is noise, not 
 measurement, and that one is unchanged.
 
 Blanks are PyTorch baselines not yet written, not models that failed.
+
+## Continuous integration
+
+Each runner and shared kernel package has a Lavapipe job in GitHub Actions.
+A package change also selects suites that depend on it. Changes to the root Julia
+project, shared tooling, or CI run every suite. The **Run workflow** button
+can test one named package or the whole repository.
+
+Jobs use the repository's Julia project and reuse Julia's dependency and
+compilation caches. Hosted jobs exercise the available fixtures and numerical
+checks. The Whisper job checks one transcript and SAM 2 checks the decoder.
+The regular suites on hardware also cover multi-window replay, full SAM 2
+encoder parity, and GPU latency.
+Full checkpoints for Bonsai, Horizon, Hunyuan3D, Qwen-Image, and TRELLIS.2
+are tested separately on hardware.
 
 ## Assets
 

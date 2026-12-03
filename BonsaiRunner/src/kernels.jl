@@ -1118,26 +1118,46 @@ function attention_partial_kernel!(pmax, psum, pacc, q, kcache, vcache,
     k32 = reinterpret(UInt32, kcache)
     _scorechunk!(w, qr, k32, kscale, p0, np, kvh, lane, sg, Val(SUBGROUP))
     KI.barrier()
-    # Softmax over the chunk: 32 work-items per head, two positions each.
-    if t < Int32(6 * 32)
-        j = t >> 5
-        r = t & Int32(31)
-        a = @inbounds w[j * Int32(ATTN_CHUNK) + r + Int32(1)]
-        b = @inbounds w[j * Int32(ATTN_CHUNK) + r + Int32(33)]
-        m = _segmax32(max(a, b))
-        r == Int32(0) && (@inbounds stat[j + Int32(1)] = m)
-    end
-    KI.barrier()
-    if t < Int32(6 * 32)
-        j = t >> 5
-        r = t & Int32(31)
-        m = @inbounds stat[j + Int32(1)]
-        ea = exp(@inbounds(w[j * Int32(ATTN_CHUNK) + r + Int32(1)]) - m)
-        eb = exp(@inbounds(w[j * Int32(ATTN_CHUNK) + r + Int32(33)]) - m)
-        @inbounds w[j * Int32(ATTN_CHUNK) + r + Int32(1)] = ea
-        @inbounds w[j * Int32(ATTN_CHUNK) + r + Int32(33)] = eb
-        l = _segsum32(ea + eb)
-        r == Int32(0) && (@inbounds stat[Int32(6) + j + Int32(1)] = l)
+    if SUBGROUP >= 32
+        # Softmax over the chunk: 32 work-items per head, two positions each.
+        if t < Int32(6 * 32)
+            j = t >> 5
+            r = t & Int32(31)
+            a = @inbounds w[j * Int32(ATTN_CHUNK) + r + Int32(1)]
+            b = @inbounds w[j * Int32(ATTN_CHUNK) + r + Int32(33)]
+            m = _segmax32(max(a, b))
+            r == Int32(0) && (@inbounds stat[j + Int32(1)] = m)
+        end
+        KI.barrier()
+        if t < Int32(6 * 32)
+            j = t >> 5
+            r = t & Int32(31)
+            m = @inbounds stat[j + Int32(1)]
+            ea = exp(@inbounds(w[j * Int32(ATTN_CHUNK) + r + Int32(1)]) - m)
+            eb = exp(@inbounds(w[j * Int32(ATTN_CHUNK) + r + Int32(33)]) - m)
+            @inbounds w[j * Int32(ATTN_CHUNK) + r + Int32(1)] = ea
+            @inbounds w[j * Int32(ATTN_CHUNK) + r + Int32(33)] = eb
+            l = _segsum32(ea + eb)
+            r == Int32(0) && (@inbounds stat[Int32(6) + j + Int32(1)] = l)
+        end
+    else
+        # A subgroup smaller than 32 cannot cover a head's segment. Give one
+        # work-item per head all scores so its max and sum span the whole chunk.
+        if t < Int32(6)
+            base = t * Int32(ATTN_CHUNK)
+            m = -Inf32
+            for r in Int32(1):np
+                m = max(m, @inbounds(w[base + r]))
+            end
+            l = 0f0
+            for r in Int32(1):np
+                e = exp(@inbounds(w[base + r]) - m)
+                @inbounds w[base + r] = e
+                l += e
+            end
+            @inbounds stat[t + Int32(1)] = m
+            @inbounds stat[t + Int32(7)] = l
+        end
     end
     KI.barrier()
     # Weighted V: one work-item per dimension, six heads at once.

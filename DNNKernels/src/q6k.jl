@@ -425,46 +425,48 @@ const Q6K_GEMV_KERNELS = Dict{Tuple{Int,Int},Any}()
 for N in 1:8, R in (1, 2, 4)
     name = Symbol("q6k_gemv_", N, "_", R, "!")
     @eval function $name(out, QL, QH, SC, D, xq, xds, bias, epi, rows::Int32, nb::Int32,
-                         ::Val{HASBIAS}) where {HASBIAS}
+                         ::Val{HASBIAS}, width::Val{LANES}) where {HASBIAS,LANES}
         lid = Int32(KI.get_local_id().x) - Int32(1)
-        lane = lid % Int32(32)
-        wave = (Int32(KI.get_group_id().x) - Int32(1)) * Int32(Q4K_WG ÷ 32) + lid ÷ Int32(32)
+        lane = lid % Int32(LANES)
+        wave = (Int32(KI.get_group_id().x) - Int32(1)) * Int32(Q4K_WG ÷ LANES) + lid ÷ Int32(LANES)
         r0 = wave * Int32($R)
-        p = lane % Int32(4)
-        n, h = p ÷ Int32(2), p % Int32(2)
         cols = nb * Int32(16)
         Base.Cartesian.@nexprs $N c -> Base.Cartesian.@nexprs $R r -> (acc_c_r = 0f0)
-        b = lane ÷ Int32(4)
-        while b < nb
-            Base.Cartesian.@nexprs $R r -> begin
-                blk_r = min(r0 + Int32(r - 1), rows - Int32(1)) * nb + b
-                A_r = @inbounds QL[blk_r * Int32(8) + Int32(4) * n + h + Int32(1)]
-                B_r = @inbounds QL[blk_r * Int32(8) + Int32(4) * n + Int32(2) + h + Int32(1)]
-                H_r = @inbounds QH[blk_r * Int32(4) + Int32(2) * n + h + Int32(1)]
-                scv_r = @inbounds SC[blk_r + Int32(1)]
-                d_r = Float32(@inbounds D[blk_r + Int32(1)])
-                Base.Cartesian.@nexprs 4 Q -> (s_Q_r = Float32(q6k_scale(scv_r, Int32(8) * n + Int32(2 * (Q - 1)) + h)))
-            end
-            xv = b * Int32(16) + Int32(8) * n + h       # 0-based vector of quadrant 0; quadrant Q at 2Q on
-            xd = (b * Int32(8) + Int32(4) * n) * Int32(2)
-            Base.Cartesian.@nexprs $N c -> begin
-                Base.Cartesian.@nexprs 4 Q -> begin
-                    x_Q = @inbounds xq[xv + Int32(2 * (Q - 1) + 1) + Int32(c - 1) * cols]
-                    dx_Q = @inbounds xds[xd + Int32(2 * (Q - 1) + 1) + Int32(c - 1) * cols]
-                end
+        for fragment in Int32(0):Int32(cld(4, LANES) - 1)
+            p = lane % Int32(4) + fragment * Int32(LANES)
+            n, h = p ÷ Int32(2), p % Int32(2)
+            b = lane ÷ Int32(4)
+            while b < nb
                 Base.Cartesian.@nexprs $R r -> begin
-                    i_1 = q6k_dot(A_r, H_r, x_1, Int32(0), Int32(0))
-                    i_2 = q6k_dot(B_r, H_r, x_2, Int32(0), Int32(2))
-                    i_3 = q6k_dot(A_r, H_r, x_3, Int32(4), Int32(4))
-                    i_4 = q6k_dot(B_r, H_r, x_4, Int32(4), Int32(6))
-                    acc_c_r += d_r * (s_1_r * dx_1 * Float32(i_1) + s_2_r * dx_2 * Float32(i_2) +
-                                      s_3_r * dx_3 * Float32(i_3) + s_4_r * dx_4 * Float32(i_4))
+                    blk_r = min(r0 + Int32(r - 1), rows - Int32(1)) * nb + b
+                    A_r = @inbounds QL[blk_r * Int32(8) + Int32(4) * n + h + Int32(1)]
+                    B_r = @inbounds QL[blk_r * Int32(8) + Int32(4) * n + Int32(2) + h + Int32(1)]
+                    H_r = @inbounds QH[blk_r * Int32(4) + Int32(2) * n + h + Int32(1)]
+                    scv_r = @inbounds SC[blk_r + Int32(1)]
+                    d_r = Float32(@inbounds D[blk_r + Int32(1)])
+                    Base.Cartesian.@nexprs 4 Q -> (s_Q_r = Float32(q6k_scale(scv_r, Int32(8) * n + Int32(2 * (Q - 1)) + h)))
                 end
+                xv = b * Int32(16) + Int32(8) * n + h       # 0-based vector of quadrant 0; quadrant Q at 2Q on
+                xd = (b * Int32(8) + Int32(4) * n) * Int32(2)
+                Base.Cartesian.@nexprs $N c -> begin
+                    Base.Cartesian.@nexprs 4 Q -> begin
+                        x_Q = @inbounds xq[xv + Int32(2 * (Q - 1) + 1) + Int32(c - 1) * cols]
+                        dx_Q = @inbounds xds[xd + Int32(2 * (Q - 1) + 1) + Int32(c - 1) * cols]
+                    end
+                    Base.Cartesian.@nexprs $R r -> begin
+                        i_1 = q6k_dot(A_r, H_r, x_1, Int32(0), Int32(0))
+                        i_2 = q6k_dot(B_r, H_r, x_2, Int32(0), Int32(2))
+                        i_3 = q6k_dot(A_r, H_r, x_3, Int32(4), Int32(4))
+                        i_4 = q6k_dot(B_r, H_r, x_4, Int32(4), Int32(6))
+                        acc_c_r += d_r * (s_1_r * dx_1 * Float32(i_1) + s_2_r * dx_2 * Float32(i_2) +
+                                          s_3_r * dx_3 * Float32(i_3) + s_4_r * dx_4 * Float32(i_4))
+                    end
+                end
+                b += Int32(cld(LANES, 4))
             end
-            b += Int32(8)
         end
         Base.Cartesian.@nexprs $N c -> Base.Cartesian.@nexprs $R r -> begin
-            v_c_r = q4k_sum32(acc_c_r)
+            v_c_r = kqgemv_sum(acc_c_r, width)
             row_c_r = r0 + Int32(r - 1)
             if lane == Int32(0) && row_c_r < rows
                 HASBIAS && (v_c_r += Float32(@inbounds bias[row_c_r + Int32(1)]))

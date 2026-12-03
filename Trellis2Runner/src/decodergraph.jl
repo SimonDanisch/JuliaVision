@@ -29,8 +29,8 @@ function decoderdispatch!(g::SparseDecoderGraph,k,args,n;name)
     nothing
 end
 
-function decoderproduct!(product,g::SparseDecoderGraph,C,w,B,M,N,K;name)
-    s=planes(product,M,N,K)
+function decoderproduct!(mode,g::SparseDecoderGraph,C,w,B,M,N,K;name)
+    s=planes(mode,M,N,K)
     DNNKernels.semanticop!(g,"trellis.partial_matmul",(C,w,B);
         attrs=Dict{String,Any}("m"=>M,"n"=>N,"k"=>K,"planes"=>s,"label"=>String(name)))
     s
@@ -39,7 +39,8 @@ end
 function DNNKernels.emitop!(ctx::DNNKernels.EmitCtx,op::DNNKernels.Op,
                            ::Val{Symbol("trellis.partial_matmul")})
     a=op.attrs;C,w,B=DNNKernels.semanticargument(ctx,op,a["arguments"])
-    s=product!(decoderproduct(ctx.dev),ctx.g,C,w,B,a["m"],a["n"],a["k"];name=a["label"])
+    mode=decoderproductmode(ctx.dev)
+    s=product!(mode,ctx.g,C,w,B,a["m"],a["n"],a["k"];name=a["label"])
     s==a["planes"] || error("Sparse decoder product layout changed during lowering")
     C
 end

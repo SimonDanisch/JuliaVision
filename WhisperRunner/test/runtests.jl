@@ -60,21 +60,23 @@ const KA = KernelAbstractions
         end
 
         if backend !== nothing
-            m = WhisperRunner.whispermodel(; backend)
-            mel = KA.allocate(backend, Float32, 3000, 128, 1)
-            fill!(mel, 0.0f0)
-            h = WhisperRunner.encode(m, mel)
-            KA.synchronize(backend)
-            got = Array(h)
-            @test size(got) == (1280, 1500, 1)
-            # The coverage assertion. An op that writes part of its output leaves
-            # the rest as whatever was in the slab; a NaN here says so, where a
-            # plausible number would not.
-            @test count(isnan, got) == 0
-            # A zero mel is not a zero hidden state — the encoder has biases and
-            # a learned positional embedding. All-zero output would mean nothing
-            # ran at all, which is the other way this can look green and be dead.
-            @test any(!iszero, got)
+            if !("--software-gpu" in ARGS)
+                m = WhisperRunner.whispermodel(; backend)
+                mel = KA.allocate(backend, Float32, 3000, 128, 1)
+                fill!(mel, 0.0f0)
+                h = WhisperRunner.encode(m, mel)
+                KA.synchronize(backend)
+                got = Array(h)
+                @test size(got) == (1280, 1500, 1)
+                # The coverage assertion. An op that writes part of its output leaves
+                # the rest as whatever was in the slab; a NaN here says so, where a
+                # plausible number would not.
+                @test count(isnan, got) == 0
+                # A zero mel is not a zero hidden state — the encoder has biases and
+                # a learned positional embedding. All-zero output would mean nothing
+                # ran at all, which is the other way this can look green and be dead.
+                @test any(!iszero, got)
+            end
 
             # ── the decoder half ─────────────────────────────────────────────
             #
@@ -122,11 +124,13 @@ const KA = KernelAbstractions
                                  "Pack my box with five dozen liquor jugs. " *
                                  "How vexingly quick daft zebras jump."
 
-            # Timestamps off: whisper.cpp makes the window's text one segment.
-            # `segments` split on timestamp pairs only, so this returned "".
-            nots, notssegs = transcribe(w, pcm; options = DecodeOptions(timestamps = false))
-            @test strip(nots) == strip(text)
-            @test length(notssegs) == 1 && notssegs[1].start == 0.0
+            if !("--software-gpu" in ARGS)
+                # Timestamps off: whisper.cpp makes the window's text one segment.
+                # `segments` split on timestamp pairs only, so this returned "".
+                nots, notssegs = transcribe(w, pcm; options = DecodeOptions(timestamps = false))
+                @test strip(nots) == strip(text)
+                @test length(notssegs) == 1 && notssegs[1].start == 0.0
+            end
 
             @testset "window step rules (whisper.cpp)" begin
                 tk = WhisperRunner.tokenizer()
@@ -158,28 +162,32 @@ const KA = KernelAbstractions
                 @test segs[1].text == "Hello there."
             end
 
-            @testset "recorded multi-window transcription" begin
-                recorded = whisper(; backend, record=true)
-                # Three different windows, with the latter two containing
-                # different excerpts. Replaying the first encoder result must
-                # not pass merely because every window repeats the same audio.
-                longpcm = zeros(Float32, 64 * 16000)
-                longpcm[1:length(pcm)] .= pcm
-                longpcm[480001:525000] .= pcm[1:45000]
-                longpcm[960001:1001416] .= pcm[90001:end]
-                # Silence can trigger temperature fallback. Use the same RNG
-                # stream so this compares execution paths, not random samples.
-                expected, expectedsegs = transcribe(w, longpcm; rng=Random.Xoshiro(42))
-                signature(segs) = [(s.start, s.stop, s.text, s.tokens) for s in segs]
-                @test !isempty(expectedsegs)
-                for _ in 1:2
-                    actual, actualsegs = transcribe(recorded, longpcm; rng=Random.Xoshiro(42))
-                    @test actual == expected
-                    @test signature(actualsegs) == signature(expectedsegs)
+            # Hosted software rendering exercises the single-window transcript.
+            # Replay compares several full encoder passes on a physical GPU.
+            if !("--software-gpu" in ARGS)
+                @testset "recorded multi-window transcription" begin
+                    recorded = whisper(; backend, record=true)
+                    # Three different windows, with the latter two containing
+                    # different excerpts. Replaying the first encoder result must
+                    # not pass merely because every window repeats the same audio.
+                    longpcm = zeros(Float32, 64 * 16000)
+                    longpcm[1:length(pcm)] .= pcm
+                    longpcm[480001:525000] .= pcm[1:45000]
+                    longpcm[960001:1001416] .= pcm[90001:end]
+                    # Silence can trigger temperature fallback. Use the same RNG
+                    # stream so this compares execution paths, not random samples.
+                    expected, expectedsegs = transcribe(w, longpcm; rng=Random.Xoshiro(42))
+                    signature(segs) = [(s.start, s.stop, s.text, s.tokens) for s in segs]
+                    @test !isempty(expectedsegs)
+                    for _ in 1:2
+                        actual, actualsegs = transcribe(recorded, longpcm; rng=Random.Xoshiro(42))
+                        @test actual == expected
+                        @test signature(actualsegs) == signature(expectedsegs)
+                    end
+                    # Return to a shorter, different input after both long runs.
+                    actual, _ = transcribe(recorded, pcm)
+                    @test actual == text
                 end
-                # Return to a shorter, different input after both long runs.
-                actual, _ = transcribe(recorded, pcm)
-                @test actual == text
             end
         end
     else

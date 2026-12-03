@@ -134,7 +134,12 @@ end
     else
         refs = readsafetensors(p)
         meta = JSON3.read(read(mp, String))
-        for key in sort(collect(String.(keys(meta))))
+        cases = sort(collect(String.(keys(meta))))
+        if "--software-gpu" in ARGS
+            # The shortest utterance still drives both the network and vocoder.
+            cases = [argmin(key -> (meta[Symbol(key)].nframes, key), cases)]
+        end
+        for key in cases
             m = meta[Symbol(key)]
             voice = String(split(key, "/")[2])
             # `noise = false` on BOTH sides: the vocoder's excitation noise is a

@@ -96,8 +96,6 @@ const MODELS = Dict(
     # embeddings, and it is 1.33 GiB before the decoder's 909 MiB is added.
     "whisper-decoder" => ("WhisperRunner", "whisperdec"),
     "basicvsrpp"    => ("BasicVSRRunner", "basicvsrpp-fp32"),
-    "deepfilternet" => ("DeepFilterRunner", "deepfilternet"),
-    "demucs"        => ("DemucsRunner", "demucs"),
     # `kokoro-fp16`, NOT `kokoro-dyn`. Both are length-generic (`symbols = ["f"]`),
     # so nothing is given up — but `kokoro-dyn` has zero fp16 buffers, and
     # `conv_coopmat_plan` gates on both operands being fp16 while this device has
@@ -115,7 +113,6 @@ const MODELS = Dict(
     # URL is content-addressed, so rewriting the hash without publishing leaves a
     # fresh clone unable to fetch it.
     "kokoro"        => ("KokoroRunner", "kokoro-fp16"),
-    "propainter"    => ("ProPainterRunner", "propainter"),
     # Hunyuan3D-2.1 shape pipeline. Four artifacts rather than one tree: the
     # conditioner runs once per generation, the denoiser fifty times, the VAE
     # once and the geometry decoder some seven thousand times, so a caller has
@@ -410,15 +407,10 @@ end
 #
 # A checkpoint only the exporters, the reference dumps and the PyTorch benchmark
 # read is bound in `tools/Artifacts.toml` rather than in a runner package: the
-# runner never opens it, and `tools/artifacts.py` resolves it from Python. The
-# three bound to runners are the ones whose `assetdir()` still points at their
-# checkpoint because nothing has been exported yet.
+# runner never opens it, and `tools/artifacts.py` resolves it from Python.
 #
 # artifact name => (package that binds it, or "tools"; the fetch directory under gen/)
 const CHECKPOINTS = Dict(
-    "propainter-ckpt"    => ("ProPainterRunner", "propainter"),
-    "deepfilternet-ckpt" => ("DeepFilterRunner", "deepfilternet"),
-    "demucs-ckpt"        => ("DemucsRunner", "demucs"),
     "kokoro-ckpt"        => ("tools", "kokoro"),
     "basicvsrpp-ckpt"    => ("tools", "basicvsrpp"),
     "sam2-large-ckpt"    => ("tools", "sam2"),

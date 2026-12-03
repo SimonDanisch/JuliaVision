@@ -62,9 +62,8 @@ function swiglu_product(dev,rng,owned,plans)
         kk=size(A,2)
         q=M.Transient.Buffer(ref,DK.UVec4,(kk÷16,1));ds=M.Transient.Buffer(ref,Float32,(kk÷16,1))
         M.dispatch!(ref,DK.q8act_kernel!,(q,ds,input,Int32(kk),Int32(kk÷32)),kk÷32)
-        M.dispatch!(ref,DK.kqgemv_kernels(A)[(1,r)],
-            (o,DK.kqarrays(A)...,q,ds,o,identity,Int32(size(A,1)),Int32(kk÷256),Val(false)),
-            cld(cld(size(A,1),r),DK.Q4K_WG÷32)*DK.Q4K_WG;group=DK.Q4K_WG)
+        l=DK.kqgemv_launch(dev,o,A,q,ds,nothing,identity,r)
+        M.dispatch!(ref,l.kern,l.args,l.ndrange;group=l.group)
     end
     push!(plans,runplan(ref))
     @test bits(out)==bits(want)

@@ -24,11 +24,11 @@ lazy = true
     url = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/assets-v1/matanyone.tar.gz"
 
 [sam2-large]
-git-tree-sha1 = "495f67add8178497d11163d71e9d5929138b470b"
+git-tree-sha1 = "4131d81f998c35e3ab2ce9cc5eae0442965c0f26"
 lazy = true
 
     [[sam2-large.download]]
-    sha256 = "1bcd6b66cd1800317563379886633e5a68a50c7e7886a223acc757a252b8d243"
+    sha256 = "9ce000faaec65445db52e522d4a9f134fd4a0db483bf18ac685f88781efdfd1e"
     url = "https://github.com/SimonDanisch/MantleToolbox.jl/releases/download/assets-v1/sam2-large.tar.gz"
 
 [kokoro]

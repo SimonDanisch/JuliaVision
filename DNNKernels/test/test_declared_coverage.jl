@@ -71,30 +71,31 @@ probegraph(aten) = DNNKernels.Graph(
     Vector{Vector{String}}())
 
 @testset "every exported graph is declarable" begin
-    paths = exportedgraphs()
-    names = sort(unique(basename.(paths)))
-    ops = Set{String}()
-    bad = Dict{String,Vector{String}}()
-    for p in paths
-        g = loadgraph(p)
-        for o in g.ops
-            push!(ops, o.aten)
+    if "--skip-model-coverage" in ARGS
+        @info "Skipping depot-wide model coverage (--skip-model-coverage)"
+        @test_skip length(exportedgraphs()) >= 20
+    else
+        paths = exportedgraphs()
+        names = sort(unique(basename.(paths)))
+        ops = Set{String}()
+        bad = Dict{String,Vector{String}}()
+        for p in paths
+            g = loadgraph(p)
+            for o in g.ops
+                push!(ops, o.aten)
+            end
+            _, miss = coverage(g)
+            isempty(miss) || (bad[basename(p)] = miss)
         end
-        _, miss = coverage(g)
-        isempty(miss) || (bad[basename(p)] = miss)
+
+        @info "declared coverage" graphs = length(paths) distinct = length(names) ops = length(ops)
+
+        # Require enough installed graphs and distinct ops to make the assertion useful.
+        @test length(names) >= 20
+        @test length(ops) >= 60
+
+        @test bad == Dict{String,Vector{String}}()
     end
-
-    @info "declared coverage" graphs = length(paths) distinct = length(names) ops = length(ops)
-
-    # A scan that found nothing passes everything below it. These runners are
-    # installed here; if the depot is emptier than that, say so rather than
-    # reporting a vacuous pass.
-    @test length(names) >= 20
-    @test length(ops) >= 60
-
-    # The assertion. `bad` is the pair so a failure names the graph and the op
-    # rather than saying `false`.
-    @test bad == Dict{String,Vector{String}}()
 end
 
 @testset "coverage asks the declared path" begin

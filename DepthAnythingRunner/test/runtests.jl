@@ -54,7 +54,8 @@ const KA = KernelAbstractions
 # What "compiled nothing" means here: a driver that can be forbidden to compile (Vulkan's
 # pipeline cache), or the kernel compile count of a device that has no such switch.
 forbidden(f, ::Mantle.Device) = f()
-forbidden(f, dev::Mantle.LavaDevice) = Mantle.no_pipeline_compilation(f; ctx = dev)
+forbidden(f, dev::Mantle.LavaDevice) =
+    "--software-gpu" in ARGS ? f() : Mantle.no_pipeline_compilation(f; ctx = dev)
 refusals(dev::Mantle.Device) = Mantle.kernelcompiles(dev).misses
 refusals(dev::Mantle.LavaDevice) = dev.diag.pipeline_compiles_refused
 
@@ -108,7 +109,7 @@ println("RESULT ", (; refused, control, compile = (c1[1] - c0[1]) / 1e9, wall,
         # diagnosis is lost exactly when it is needed.
         errfile = tempname()
         stdout_ = read(pipeline(ignorestatus(
-            `$(Base.julia_cmd()) --project=$(Base.active_project()) $script`),
+            `$(Base.julia_cmd()) --project=$(Base.active_project()) $script $ARGS`),
             stderr = errfile), String)
         out = stdout_ * (isfile(errfile) ? read(errfile, String) : "")
         lines = split(out, '\n')
@@ -126,9 +127,11 @@ println("RESULT ", (; refused, control, compile = (c1[1] - c0[1]) / 1e9, wall,
             r = eval(Meta.parse(lines[i][8:end]))
             @info "Depth Anything, first call in a fresh process" r
             @test r.finite                 # the result is still real
-            @test r.control > 0            # …and the instrument can fire at all
-            @test r.refused == 0           # every pipeline was already cached
-            @test r.compile < 5.0          # the package image is being used
+            if !("--software-gpu" in ARGS)
+                @test r.control > 0            # …and the instrument can fire at all
+                @test r.refused == 0           # every pipeline was already cached
+                @test r.compile < 5.0          # the package image is being used
+            end
         end
     end
 end

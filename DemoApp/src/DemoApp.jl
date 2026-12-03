@@ -297,18 +297,6 @@ const MODELS = Model[
           end;
           blurb = "Encoder measured at 120.5 ms for a 30 s window. Defaults to whatever " *
                   "Kokoro last said, so the two models chain without a file to find."),
-    Model("Qwen-Image-Edit", "instructed image edit", :QwenImageEditRunner, :prompt_image, nothing, nothing;
-          blurb = "Edit an image by describing the change."),
-    Model("FluxKlein", "text → image", :FluxKleinRunner, :prompt_image, nothing, nothing;
-          blurb = "Image generation."),
-    Model("ZImage", "text → image", :ZImageRunner, :prompt_image, nothing, nothing;
-          blurb = "Image generation."),
-    Model("Demucs", "stem separation", :DemucsRunner, :audio_audio, nothing, nothing;
-          blurb = "Splits a mix into drums, bass, vocals and the rest."),
-    Model("DeepFilterNet", "voice denoising", :DeepFilterRunner, :audio_audio, nothing, nothing;
-          blurb = "Real-time speech denoising."),
-    Model("ProPainter", "object removal", :ProPainterRunner, :image_mask, nothing, nothing;
-          blurb = "Non-commercial licence (S-Lab 1.0)."),
     Model("Hunyuan3D", "image → 3D mesh", :Hunyuan3DRunner, :image, nothing, nothing;
           blurb = "A mesh from a single picture."),
 ]

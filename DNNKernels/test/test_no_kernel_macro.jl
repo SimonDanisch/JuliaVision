@@ -146,7 +146,7 @@ end
     # `Mantle.Buffer`, and 12 -> 9 when `toback` did — that is every weight
     # upload in the tree.
     @test counts["Mantle"] <= 7
-    @test counts["DNNKernels"] <= 9
+    @test counts["DNNKernels"] <= 7
 
     # And every RUNNER, on the same argument as the `@kernel` walk: a count that
     # is only written down for the two library packages is a count the runners
@@ -164,9 +164,10 @@ end
     # the arrays' finalizers; a `Mantle.Buffer` would need an explicit `free!`
     # from each owner.
     runneralloc = r"(KernelAbstractions|KA)\.(allocate|zeros|ones)\b"
-    remainingalloc = Dict("GPUFiltering" => 20, "DNNKernels" => 9,
+    # MatAnyoneRunner owns the two clip buffers that moved out of DNNKernels.
+    remainingalloc = Dict("GPUFiltering" => 20, "DNNKernels" => 7,
                           "Hunyuan3DRunner" => 5, "RIFERunner" => 5,
-                          "WhisperRunner" => 5, "MatAnyoneRunner" => 3,
+                          "WhisperRunner" => 5, "MatAnyoneRunner" => 5,
                           "SAM2Runner" => 3, "DepthAnythingRunner" => 2,
                           "KokoroRunner" => 2, "BasicVSRRunner" => 1,
                           "HorizonRunner" => 1)

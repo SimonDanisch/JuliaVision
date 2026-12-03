@@ -117,7 +117,7 @@ end
 # the references — so it asks for those, and `dir` is a config keyword whose
 # default is the artifact.
 #
-# This is the shape `BasicVSRRunner`, `DeepFilterRunner` and the rest use. A
+# This is the shape `BasicVSRRunner` and the other runners use. A
 # runner that drifts from it is one whose callers build paths by hand.
 
 """

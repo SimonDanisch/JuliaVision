@@ -284,11 +284,10 @@ function boundary_norm_impl!(out,x,branch,weight,q,ds,n::Int32,eps::Float32,::Va
     nothing
 end
 function linear_opt!(g,out,A::DK.KQuantMatrix,x::Q8Input;name,optimizations=())
-    m,k=size(A);k==x.k&&x.columns==1||throw(DimensionMismatch("Shared Q8 extent"))
+    k=size(A,2);k==x.k&&x.columns==1||throw(DimensionMismatch("Shared Q8 extent"))
     r=DK.q4krows(1)
-    Q.dispatch(g,DK.kqgemv_kernels(A)[(1,r)],
-        (out,DK.kqarrays(A)...,x.q,x.ds,out,identity,Int32(m),Int32(k÷256),Val(false)),
-        cld(cld(m,r),DK.Q4K_WG÷32)*DK.Q4K_WG;group=DK.Q4K_WG,name)
+    l=DK.kqgemv_launch(g.dev,out,A,x.q,x.ds,nothing,identity,r)
+    Q.dispatch(g,l.kern,l.args,l.ndrange;group=l.group,name)
 end
 function linear_opt!(g,out,A::DK.KQuantMatrix,x;name,optimizations=())
     :parallel_q8 in optimizations||return Q.linear!(g,out,A,x;name)

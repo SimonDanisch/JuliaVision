@@ -161,7 +161,7 @@ function planar!(out, image::AbstractMatrix, kind)
     for k in 1:3, y in 1:h
         @inbounds @simd for x in 1:w
             v = image[x, y]
-            out[x, y, k] = kind === :normal ? v[k] : (k == 1 ? v.r : k == 2 ? v.g : v.b)
+            out[x, y, k] = kind === :normal ? channel(image, x, y, k) : (k == 1 ? v.r : k == 2 ? v.g : v.b)
         end
     end
     return out

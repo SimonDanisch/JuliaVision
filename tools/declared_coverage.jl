@@ -42,10 +42,9 @@ for m in methods(DK.emitop!)
 end
 @printf("emitop! covers %d aten ops\n\n", length(ported))
 
-runners = ["BasicVSRRunner", "DeepFilterRunner", "DemucsRunner",
-           "DepthAnythingRunner", "Hunyuan3DRunner", "KokoroRunner",
-           "MatAnyoneRunner", "NeuralLUTRunner", "ProPainterRunner",
-           "RIFERunner", "SAM2Runner", "WhisperRunner"]
+runners = ["BasicVSRRunner", "DepthAnythingRunner", "Hunyuan3DRunner",
+           "KokoroRunner", "MatAnyoneRunner", "NeuralLUTRunner", "RIFERunner",
+           "SAM2Runner", "WhisperRunner"]
 root = normpath(joinpath(@__DIR__, ".."))
 ndone, ngaps = Ref(0), Ref(0)
 for r in runners

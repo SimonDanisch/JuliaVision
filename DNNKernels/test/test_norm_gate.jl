@@ -138,85 +138,89 @@ end
 @testset "subgroup layer norm replaces the shared reduction tree" begin
     DK = DNNKernels
     backend = Mantle.defaultbackend()
-    # `vk_context` is one backend's. The subgroup width is a capability every
-    # backend answers, so ask the capability record rather than that backend's
-    # context -- naming it errored the testset instead of running it.
     sg = DNNKernels.caps(backend).subgroup
     C, groups = 144, 17
-    h = reshape(Float32.(1:(C * groups)) .* 0.001f0 .- 1.0f0, C, groups)
-    γh = Float32.(1:C) ./ C
-    βh = Float32.(C:-1:1) ./ 2C
-    a, γ, β = map(x -> DK.toback(backend, x), (h, γh, βh))
-    out = similar(a)
-    μ = DK.toback(backend, zeros(Float32, groups))
-    r = similar(μ)
     rowsg = DK.layernormwg(C)
-    KI.Kernel(backend, DK.layernorm_shfl_kernel!)(
-        out, μ, r, a, γ, β, Int32(C), Int32(groups), 1.0f-5,
-        Val(sg), Val(rowsg), Val(true), Val(true);
-        ndrange = cld(groups, sg ÷ rowsg) * sg, workgroupsize = sg)
-    KernelAbstractions.synchronize(backend)
+    usesg = sg >= rowsg && iszero(sg % rowsg)
+    if usesg
+        h = reshape(Float32.(1:(C * groups)) .* 0.001f0 .- 1.0f0, C, groups)
+        γh = Float32.(1:C) ./ C
+        βh = Float32.(C:-1:1) ./ 2C
+        a, γ, β = map(x -> DK.toback(backend, x), (h, γh, βh))
+        out = similar(a)
+        μ = DK.toback(backend, zeros(Float32, groups))
+        r = similar(μ)
+        KI.Kernel(backend, DK.layernorm_shfl_kernel!)(
+            out, μ, r, a, γ, β, Int32(C), Int32(groups), 1.0f-5,
+            Val(sg), Val(rowsg), Val(true), Val(true);
+            ndrange = cld(groups, sg ÷ rowsg) * sg, workgroupsize = sg)
+        KernelAbstractions.synchronize(backend)
 
-    m = vec(sum(h; dims = 1) ./ C)
-    v = vec(sum(abs2, h .- reshape(m, 1, groups); dims = 1) ./ C)
-    want = (h .- reshape(m, 1, groups)) ./ reshape(sqrt.(v .+ 1.0f-5), 1, groups)
-    want = want .* γh .+ βh
-    @test Array(out) ≈ want rtol = 1.0f-5
-    @test Array(μ) ≈ m rtol = 1.0f-5
-    @test Array(r) ≈ 1.0f0 ./ sqrt.(v .+ 1.0f-5) rtol = 1.0f-5
+        m = vec(sum(h; dims = 1) ./ C)
+        v = vec(sum(abs2, h .- reshape(m, 1, groups); dims = 1) ./ C)
+        want = (h .- reshape(m, 1, groups)) ./ reshape(sqrt.(v .+ 1.0f-5), 1, groups)
+        want = want .* γh .+ βh
+        @test Array(out) ≈ want rtol = 1.0f-5
+        @test Array(μ) ≈ m rtol = 1.0f-5
+        @test Array(r) ≈ 1.0f0 ./ sqrt.(v .+ 1.0f-5) rtol = 1.0f-5
 
-    # The residual-add form writes the carried residual and normalises that
-    # rounded value in the same dispatch.
-    ah1 = h .* 0.75f0
-    ah2 = h .* 0.25f0
-    a1, a2 = map(x -> DK.toback(backend, x), (ah1, ah2))
-    sumout = similar(a1); fusedout = similar(a1)
-    fusedμ = similar(μ); fusedr = similar(r)
-    KI.Kernel(backend, DK.add_layernorm_shfl_kernel!)(
-        fusedout, sumout, fusedμ, fusedr, a1, a2, γ, β,
-        Int32(C), Int32(groups), 1.0f-5, Val(sg), Val(rowsg), Val(true), Val(true);
-        ndrange = cld(groups, sg ÷ rowsg) * sg, workgroupsize = sg)
-    KernelAbstractions.synchronize(backend)
-    @test Array(sumout) == ah1 .+ ah2
-    @test Array(fusedout) == Array(out)
-    @test Array(fusedμ) == Array(μ)
-    @test Array(fusedr) == Array(r)
+        # The residual-add form writes the carried residual and normalises that
+        # rounded value in the same dispatch.
+        ah1 = h .* 0.75f0
+        ah2 = h .* 0.25f0
+        a1, a2 = map(x -> DK.toback(backend, x), (ah1, ah2))
+        sumout = similar(a1); fusedout = similar(a1)
+        fusedμ = similar(μ); fusedr = similar(r)
+        KI.Kernel(backend, DK.add_layernorm_shfl_kernel!)(
+            fusedout, sumout, fusedμ, fusedr, a1, a2, γ, β,
+            Int32(C), Int32(groups), 1.0f-5, Val(sg), Val(rowsg), Val(true), Val(true);
+            ndrange = cld(groups, sg ÷ rowsg) * sg, workgroupsize = sg)
+        KernelAbstractions.synchronize(backend)
+        @test Array(sumout) == ah1 .+ ah2
+        @test Array(fusedout) == Array(out)
+        @test Array(fusedμ) == Array(μ)
+        @test Array(fusedr) == Array(r)
+    else
+        @test_skip usesg
+    end
 end
 
 @testset "subgroup layer norm writes window order directly" begin
     DK = DNNKernels
     backend = Mantle.defaultbackend()
-    # `vk_context` is one backend's. The subgroup width is a capability every
-    # backend answers, so ask the capability record rather than that backend's
-    # context -- naming it errored the testset instead of running it.
     sg = DNNKernels.caps(backend).subgroup
     C, IW, IH, NX, NY, B = 144, 4, 4, 2, 2, 1
     W, H, groups = IW * NX, IH * NY, IW * NX * IH * NY * B
-    h = reshape(Float32.(1:(C * groups)) .* 0.0001f0 .- 2.0f0, C, W, H, B)
-    γh, βh = Float32.(1:C) ./ C, Float32.(C:-1:1) ./ 3C
-    a, γ, β = map(x -> DK.toback(backend, x), (h, γh, βh))
-    out = DK.toback(backend, zeros(Float16, C, IW, IH, NX, NY, B))
-    wide = similar(a)
-    μ = DK.toback(backend, zeros(Float32, groups)); r = similar(μ)
-    refwide = similar(a); refμ = similar(μ); refr = similar(r)
     rowsg = DK.layernormwg(C)
-    KI.Kernel(backend, DK.layernorm_shfl_kernel!)(
-        refwide, refμ, refr, a, γ, β, Int32(C), Int32(groups), 1.0f-5,
-        Val(sg), Val(rowsg), Val(true), Val(true);
-        ndrange = cld(groups, sg ÷ rowsg) * sg, workgroupsize = sg)
-    KI.Kernel(backend, DK.layernorm_shfl_window4_add_kernel!)(
-        out, wide, wide, μ, r, a, a, γ, β, Int32(C), Int32(groups), 1.0f-5,
-        Val(sg), Val(rowsg), Val(IW), Val(IH), Val(NX), Val(NY),
-        Val(false), Val(true), Val(true), Val(true);
-        ndrange = cld(groups, sg ÷ rowsg) * sg, workgroupsize = sg)
-    KernelAbstractions.synchronize(backend)
+    usesg = sg >= rowsg && iszero(sg % rowsg)
+    if usesg
+        h = reshape(Float32.(1:(C * groups)) .* 0.0001f0 .- 2.0f0, C, W, H, B)
+        γh, βh = Float32.(1:C) ./ C, Float32.(C:-1:1) ./ 3C
+        a, γ, β = map(x -> DK.toback(backend, x), (h, γh, βh))
+        out = DK.toback(backend, zeros(Float16, C, IW, IH, NX, NY, B))
+        wide = similar(a)
+        μ = DK.toback(backend, zeros(Float32, groups)); r = similar(μ)
+        refwide = similar(a); refμ = similar(μ); refr = similar(r)
+        KI.Kernel(backend, DK.layernorm_shfl_kernel!)(
+            refwide, refμ, refr, a, γ, β, Int32(C), Int32(groups), 1.0f-5,
+            Val(sg), Val(rowsg), Val(true), Val(true);
+            ndrange = cld(groups, sg ÷ rowsg) * sg, workgroupsize = sg)
+        KI.Kernel(backend, DK.layernorm_shfl_window4_add_kernel!)(
+            out, wide, wide, μ, r, a, a, γ, β, Int32(C), Int32(groups), 1.0f-5,
+            Val(sg), Val(rowsg), Val(IW), Val(IH), Val(NX), Val(NY),
+            Val(false), Val(true), Val(true), Val(true);
+            ndrange = cld(groups, sg ÷ rowsg) * sg, workgroupsize = sg)
+        KernelAbstractions.synchronize(backend)
 
-    want = Array(refwide)
-    windowed = Array{Float16}(undef, C, IW, IH, NX, NY, B)
-    for b in 1:B, wy in 1:NY, wx in 1:NX, iy in 1:IH, ix in 1:IW
-        windowed[:, ix, iy, wx, wy, b] =
-            Float16.(want[:, ix + IW * (wx - 1), iy + IH * (wy - 1), b])
+        want = Array(refwide)
+        windowed = Array{Float16}(undef, C, IW, IH, NX, NY, B)
+        for b in 1:B, wy in 1:NY, wx in 1:NX, iy in 1:IH, ix in 1:IW
+            windowed[:, ix, iy, wx, wy, b] =
+                Float16.(want[:, ix + IW * (wx - 1), iy + IH * (wy - 1), b])
+        end
+        @test Array(wide) == want
+        @test Array(out) == windowed
+    else
+        @test_skip usesg
     end
-    @test Array(wide) == want
-    @test Array(out) == windowed
 end

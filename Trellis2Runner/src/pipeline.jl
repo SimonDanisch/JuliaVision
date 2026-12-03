@@ -72,7 +72,7 @@ end
 function graphfile(dir::AbstractString, name::AbstractString)
     p = joinpath(dir, "$name.json")
     isfile(p) || throw(ArgumentError(
-        "TRELLIS.2: $name.json is missing from $dir; its artifacts are not published yet (see MantleToolbox's tools/README.md)."))
+        "TRELLIS.2: the model artifact is missing graph $p"))
     return p
 end
 

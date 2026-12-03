@@ -4,15 +4,44 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Package to test (leave empty to test every package)'
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.package }}
+  cancel-in-progress: true
+
 jobs:
+  plan:
+    name: Select test suites
+    runs-on: ubuntu-24.04
+    outputs:
+      packages: ${{ steps.select.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find affected packages
+        id: select
+        run: python3 .github/scripts/affected_packages.py
+
   lavapipe:
-    name: Lavapipe
+    name: Lavapipe (${{ matrix.package }})
+    needs: plan
+    if: needs.plan.outputs.packages != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.plan.outputs.packages) }}
     env:
       JULIA_PKG_PRECOMPILE_AUTO: '0'
     steps:
@@ -20,22 +49,51 @@ jobs:
         with:
           persist-credentials: false
       - uses: julia-actions/setup-julia@v3
+        id: julia
         with:
           version: '1.12'
-      - name: Install Mesa Lavapipe and Xvfb
+      - name: Restore Julia dependencies and compiled caches
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.julia/compiled
+            ~/.julia/packages
+            ~/.julia/registries
+          key: julia-lavapipe-${{ runner.arch }}-${{ steps.julia.outputs.julia-version }}-${{ hashFiles('**/Project.toml') }}-${{ matrix.package }}
+          restore-keys: |
+            julia-lavapipe-${{ runner.arch }}-${{ steps.julia.outputs.julia-version }}-${{ hashFiles('**/Project.toml') }}-
+            julia-lavapipe-${{ runner.arch }}-${{ steps.julia.outputs.julia-version }}-
+      - name: Install the Vulkan loader and Xvfb
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers xauth xvfb
-          lavapipe_icd=$(dpkg -L mesa-vulkan-drivers | awk '/\/lvp_icd(\.[^/]+)?\.json$/')
-          test -f "$lavapipe_icd"
-          printf 'VK_DRIVER_FILES=%s\n' "$lavapipe_icd" >> "$GITHUB_ENV"
-      - name: Instantiate the repository
-        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate(; allow_autoprecomp=false)'
-      - name: Run DNNKernels and GPUFiltering tests
+          sudo apt-get install -y libvulkan1 xauth xvfb
+      - name: Run package tests
+        env:
+          MANTLETOOLBOX_TEST_PACKAGE: ${{ matrix.package }}
         run: |
-          xvfb-run -a julia --startup-file=no --project=. --threads=2 -e '
-            using Mantle, Pkg
-            device = only(Mantle.devices())
-            @assert device.kind == :cpu && occursin("lavapipe", device.driver) "Expected Lavapipe"
-            println("Testing on ", device.name, " (", device.driver, ")")
-            Pkg.test(["DNNKernels", "GPUFiltering"]; julia_args=`--threads=2`)'
+          case "$MANTLETOOLBOX_TEST_PACKAGE" in
+            SAM2Runner|WhisperRunner)
+              # These workloads run a full encoder before the suite starts.
+              printf '[%s]\nprecompile_workload = false\n' "$MANTLETOOLBOX_TEST_PACKAGE" > LocalPreferences.toml
+              ;;
+          esac
+          xvfb-run -a julia --startup-file=no --project=. --threads=2 \
+            .github/scripts/test_package.jl "$MANTLETOOLBOX_TEST_PACKAGE"
+
+  ci-result:
+    name: CI result
+    if: always()
+    needs: [plan, lavapipe]
+    runs-on: ubuntu-24.04
+    env:
+      PLAN_RESULT: ${{ needs.plan.result }}
+      PACKAGES: ${{ needs.plan.outputs.packages }}
+      TEST_RESULT: ${{ needs.lavapipe.result }}
+    steps:
+      - run: |
+          test "$PLAN_RESULT" = success
+          if [[ "$PACKAGES" == '[]' ]]; then
+            test "$TEST_RESULT" = skipped
+          else
+            test "$TEST_RESULT" = success
+          fi

@@ -429,18 +429,18 @@ width)` right-hand side for columns `n0 .+ (1:width)`, and the epilogue writes
 chunk.
 """
 function gemmchunks!(operand, g, out, w, K, M, n, cols, b, f, residual; name, rows = M)
-    product = decoderproduct(g.dev)
+    mode = decoderproductmode(g.dev)
     # Two chunk widths at most, the full one and the last; the planes are sized
     # for whichever of the two splits the reduction further.
     last = padded(n - (cld(n, cols) - 1) * cols)
-    splitk = maximum(wd -> planes(product, M, wd, K), (min(cols, padded(n)), last))
+    splitk = maximum(wd -> planes(mode, M, wd, K), (min(cols, padded(n)), last))
     C = decodertransient(g, Float32, M, cols, splitk)
     dst = destination(g, out, rows, cols)
     for n0 in 0:cols:(n - 1)
         w_ = min(cols, padded(n - n0))
         B = operand(n0, w_)
         Cw = Mantle.viewof(C, (M, w_, splitk))
-        s = decoderproduct!(product, g, Cw, w, B, M, w_, K; name = "$name/gemm")
+        s = decoderproduct!(mode, g, Cw, w, B, M, w_, K; name = "$name/gemm")
         valid = min(w_, n - n0)
         decoderdispatch!(g, epilogue!, (dst, Cw, b, residual, f, Val(s), rows, M,
                                         w_, n0, column(out, n0), valid), rows * valid;
@@ -450,15 +450,14 @@ function gemmchunks!(operand, g, out, w, K, M, n, cols, b, f, residual; name, ro
     return out
 end
 
-function decoderproduct(dev)
-    Mantle.native_gemm_available(dev, Float16, Float16, Float32) && return Val(:native)
-    DNNKernels.coopmatkernels(Mantle.caps(dev)) && return Val(:coopmat)
-    return Val(:scalar)
+function decoderproductmode(device)
+    Mantle.native_gemm_available(device, Float16, Float16, Float32) && return Val(:native)
+    return DNNKernels.coopmatkernels(Mantle.caps(device)) ? Val(:cooperative) : Val(:scalar)
 end
 
 """How many partial planes [`product!`](@ref) writes for an `M x N x K` product."""
 planes(::Union{Val{:native},Val{:scalar}}, M, N, K) = 1
-planes(::Val{:coopmat}, M, N, K) = max(Mantle.coopmat_gemm_shape(M, N, K)[2], 1)
+planes(::Val{:cooperative}, M, N, K) = max(Mantle.coopmat_gemm_shape(M, N, K)[2], 1)
 
 """
 `C = w B` over the first `N` columns of `B`, as the partial planes `C[:, :, s]`
@@ -474,7 +473,7 @@ function product!(::Val{:native}, g, C, w, B, M, N, K; name)
     return 1
 end
 
-function product!(::Val{:coopmat}, g, C, w, B, M, N, K; name)
+function product!(::Val{:cooperative}, g, C, w, B, M, N, K; name)
     bs = Mantle.coopmat_gemm_shape(M, N, K)
     Mantle.coopmat_gemm_dispatch!(g, C, w, B, M, N, K; blk_split = bs, partials = C,
                                   reduce = false, name)
@@ -483,7 +482,7 @@ end
 
 function product!(::Val{:scalar}, g, C, w, B, M, N, K; name)
     Mantle.scalar_gemm_dispatch!(g, Mantle.viewof(C, (M, N)), w,
-                                  Mantle.viewof(B, (K, N)), M, N, K, 1f0, 0f0; name)
+                                 Mantle.viewof(B, (K, N)), M, N, K, 1f0, 0f0; name)
     return 1
 end
 
