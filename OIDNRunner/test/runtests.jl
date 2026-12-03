@@ -69,6 +69,7 @@ end
         return [make(v[x, y, 1, 1], v[x, y, 2, 1], v[x, y, 3, 1])
                 for x in axes(v, 1), y in axes(v, 2)]
     end
+    channels(image) = [getfield(p, k) for p in Array(image), k in (:r, :g, :b)]
     color = pixels(ref["color"], rgb)
     albedo = pixels(ref["albedo"], rgb)
     normal = pixels(ref["normal"], tuple)
@@ -83,7 +84,7 @@ end
         out, c, a, n = Mantle.storage.(buffers)
         function check(reference)
             OIDNRunner.denoise!(d, out, c, a, n)
-            got = [getfield(p, k) for p in Array(out), k in (:r, :g, :b)]
+            got = channels(out)
             @test sqrt(sum(abs2, got .- reference) / sum(abs2, reference)) < 2f-4
         end
         OIDNRunner.prepare_denoise!(d, out, c, a, n)
@@ -103,7 +104,7 @@ end
         out, c, a, n = Mantle.storage.(buffers[5:8])
         OIDNRunner.denoise!(d, out, c, a, n; clean_aux = true)
         OIDNRunner.denoise!(d, c, c, a, n; clean_aux = true)
-        @test Array(c) ≈ Array(out)
+        @test channels(c) ≈ channels(out)
     finally
         OIDNRunner.release!(d)
         foreach(Mantle.free!, buffers)
