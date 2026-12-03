@@ -578,7 +578,8 @@ async function runHikari(card, camera, config, steps, loadStep, execute, signal)
     let revision = samples ? 0 : -1;
     let previewRevision = 0;
     const firstDenoise = config.first_denoise_samples ?? 4;
-    let nextDenoise = samples ? samples + 10 : firstDenoise;
+    const denoiseEvery = config.denoise_every ?? 10;
+    let nextDenoise = samples ? samples + denoiseEvery : firstDenoise;
     while (true) {
         signal.throwIfAborted();
         const target = camera.revision;
@@ -610,7 +611,7 @@ async function runHikari(card, camera, config, steps, loadStep, execute, signal)
         } else if (camera.settled) {
             if (nextDenoise === firstDenoise && !await play(guides, preview, revision)) continue;
             if (!await play(denoise, last, revision, samples)) continue;
-            nextDenoise += 10;
+            nextDenoise += denoiseEvery;
         }
         // Let pointer events replace the view between samples, including when
         // the queue is waiting for the camera to settle before denoising.

@@ -60,13 +60,13 @@ function fluid_scattering(device, terms...)
     return fluid_tree(buckets, reference.lo, reference.voxel, device)
 end
 
-function maelstrom_demo(frame, chop_file::AbstractString)
+function maelstrom_demo(frame, chop_file::AbstractString; denoise_tilesize=384)
     recipe = Module(gensym(:MaelstromChop))
     Base.include(recipe, chop_file)
-    return Base.invokelatest(maelstrom_demo, frame, recipe)
+    return Base.invokelatest(maelstrom_demo, frame, recipe; denoise_tilesize)
 end
 
-function maelstrom_demo(frame, recipe::Module)
+function maelstrom_demo(frame, recipe::Module; denoise_tilesize=384)
     native = Mantle.Device()
     grid(name, voxel) = compact_fluid_grid(Hikari.load_nanotree(joinpath(frame, name * ".nvdb")), voxel, native)
     water = Hikari.load_nanotree(joinpath(frame, "water.nvdb"))
@@ -110,7 +110,8 @@ function maelstrom_demo(frame, recipe::Module)
     end
     run = (c, device) -> hikari(c, device; scene_builder=scene, eye=Point3f(0, -14, 9),
         target=Point3f(0, 0, -1.3), fov=33f0, max_depth=32,
-        has_infinite_lights=true, camera_exclusion_box=(Tuple(lo), Tuple(air_top)), denoise_tilesize=256,
-        first_denoise_samples=14, exposure=4f0)
+        has_infinite_lights=true, camera_exclusion_box=(Tuple(lo), Tuple(air_top)), denoise_tilesize,
+        first_denoise_samples=14, denoise_every=denoise_tilesize == HIKARI_RESOLUTION ? 1 : 10,
+        exposure=4f0)
     return (; id="hikari-maelstrom", memory=896<<20, run)
 end
