@@ -177,6 +177,11 @@ async function materialize(value, signal, bitmap, inputRect, onAsset) {
     if (value.file && value.encoding) {
         if (value.prompt) return value;
         if (value.input && bitmap) return imageBytes(bitmap, value.input, inputRect);
+        // Captures use the SHA-256 of zero bytes for empty argument uploads.
+        if (value.encoding === "bin" &&
+            value.file === "store/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.bin") {
+            return new Uint8Array();
+        }
         onAsset(value.range ? "weights" : "assets");
         let response = await loadAsset(value, signal);
         if (value.gzip) response = new Response(response.body.pipeThrough(new DecompressionStream("gzip")));
