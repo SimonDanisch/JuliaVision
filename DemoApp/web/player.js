@@ -692,6 +692,19 @@ function readPromptText(card) {
 
 class ResidentHeapError extends Error {}
 
+function pipelineError(reply) {
+    const message = reply.messages?.map(entry => entry.message).join("\n") ||
+        reply.sourceError || "Could not build a WebGPU pipeline";
+    // Older WebKit shader translators qualify the result of atomic compare
+    // exchange with a thread address space that Metal rejects.
+    if (message.includes("__atomic_compare_exchange_result") &&
+        message.includes("field may not be qualified with an address space")) {
+        console.warn("WebGPU pipeline compilation failed", message);
+        return new Error("This browser’s WebGPU compiler rejected an atomic shader. Update the browser or open the demo in another WebGPU browser.");
+    }
+    return new Error(message);
+}
+
 async function loadCapture(manifest, signal) {
     async function read(name) {
         const response = await fetchDemoFile(new URL(name, root), { signal, cache: "no-cache" });
@@ -833,7 +846,7 @@ async function runDemo(card, stopSignal, {
             }
             if (pipelineMethods.has(step.name)) {
                 for (const reply of Array.isArray(result) ? result : [result]) {
-                    if (!reply.ok) throw new Error(reply.messages?.map(m => m.message).join("\n") || "Could not build a WebGPU pipeline");
+                    if (!reply.ok) throw pipelineError(reply);
                 }
             }
             if (step.name === "readBuffer" || step.name === "readMapped") {
