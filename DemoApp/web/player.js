@@ -362,12 +362,14 @@ function paintMask(canvas, poster, values, shape, selection, points) {
     canvas.hidden = false;
 }
 
-function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo, inputRect) {
+function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo, inputRect, setupEnd) {
     const pending = new Map();
     let next = 0;
     return async (index, onDownload) => {
         // Read ahead while keeping uploads and GPU commands in capture order.
-        while (next < Math.min(steps.length, index + 8)) {
+        // Defer scene and weight downloads until the compiler check finishes.
+        const available = index < setupEnd ? setupEnd : steps.length;
+        while (next < Math.min(available, index + 8)) {
             const step = steps[next];
             if (methods.has(step.name)) {
                 const entry = { asset: null, ready: false };
@@ -393,7 +395,9 @@ function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo, inputRect) {
 let active;
 let running;
 let handoff = Promise.resolve();
-const features = (document.querySelector("[data-executor]").dataset.features ?? "").split(" ").filter(Boolean);
+const pageOptions = document.querySelector("[data-executor]").dataset;
+const features = (pageOptions.features ?? "").split(" ").filter(Boolean);
+const compilerChecks = JSON.parse(pageOptions.compilerChecks ?? "{}");
 const yieldToPage = () => new Promise(resolve => setTimeout(resolve, 0));
 
 class WebGPUDeviceLost extends Error {}
@@ -711,17 +715,18 @@ async function loadCapture(manifest, signal) {
         if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
         const capture = await response.json();
         if (capture.version !== 1) throw new Error("Unsupported demo export version");
-        return capture;
+        return { capture, compilerCheck: compilerChecks[name] };
     }
 
-    const capture = await read(manifest);
-    if (!capture.adapter_variants?.length) return capture;
+    const result = await read(manifest);
+    const { capture } = result;
+    if (!capture.adapter_variants?.length) return result;
     const adapter = await waitForGPU(navigator.gpu.requestAdapter(), signal);
-    if (!adapter) return capture;
+    if (!adapter) return result;
     const alternate = capture.adapter_variants.find(({ subgroup, limits = {} }) =>
         (subgroup === undefined || adapter.info?.subgroupMaxSize === subgroup) &&
         Object.entries(limits).every(([name, value]) => adapter.limits[name] >= value));
-    return alternate ? read(alternate.file) : capture;
+    return alternate ? read(alternate.file) : result;
 }
 
 async function runDemo(card, stopSignal, {
@@ -742,7 +747,7 @@ async function runDemo(card, stopSignal, {
     const awaitGPU = operation => waitForGPU(operation, signal, () => { abandonedGPU = true; });
     try {
         showStatus(card, notice, true);
-        const capture = await loadCapture(manifest, signal);
+        const { capture, compilerCheck } = await loadCapture(manifest, signal);
         const textConfig = capture.steps.find(step => step.name === "text")?.args;
         const fluxConfig = capture.steps.find(step => step.name === "fluxConfig")?.args;
         let textPrompt, readTextPrompt;
@@ -765,7 +770,8 @@ async function runDemo(card, stopSignal, {
         signal.throwIfAborted();
         showStatus(card, "Opening WebGPU…", true);
         const { requirements } = capture;
-        const heaps = capture.steps.find(step => step.name === "createHeaps")?.args;
+        const heapIndex = capture.steps.findIndex(step => step.name === "createHeaps");
+        const heaps = capture.steps[heapIndex]?.args;
         const limits = { ...requirements?.limits };
         if (heaps) {
             limits.maxBufferSize = limits.maxStorageBufferBindingSize = heaps[1];
@@ -800,7 +806,7 @@ async function runDemo(card, stopSignal, {
         const inputRect = masks ? (_, width, height) => [0, 0, width, height] : imageFit;
         const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom,
             cameraConfig?.motion?.last ?? cameraConfig?.last ?? textConfig?.last ??
-                (maskEnd || (fluxStart ? fluxEnd : repeatTo)), inputRect);
+                (maskEnd || (fluxStart ? fluxEnd : repeatTo)), inputRect, compilerCheck ? heapIndex + 1 : 0);
         const settingUp = cameraConfig ? "Setting up scene…" : "Setting up model…";
         const downloading = kind => showStatus(card,
             kind === "weights" ? "Loading model weights…" : "Loading shaders and data…", true);
@@ -997,6 +1003,11 @@ async function runDemo(card, stopSignal, {
             }
             lastRead = await execute(step, args) ?? lastRead;
             if (resident && step.name === "createHeaps") await awaitGPU(webgpu.finish(id));
+            if (compilerCheck && index === heapIndex) {
+                showStatus(card, "Checking WebGPU shaders…", true);
+                const args = await materialize(compilerCheck.args, signal, null, null, () => {});
+                await execute(compilerCheck, args);
+            }
             if (index % 16 === 15) await yieldToPage();
         }
         signal.throwIfAborted();

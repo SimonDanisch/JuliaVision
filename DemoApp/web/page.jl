@@ -117,7 +117,7 @@ function card(demo)
         Symbol("data-resident-manifest") => get(demo, :resident_manifest, ""))
 end
 
-function page(demos, executor_file, features)
+function page(demos, executor_file, features, compiler_checks)
     return Bonito.App(; title="MantleToolbox · WebGPU demos") do session
         script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
         style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
@@ -135,6 +135,7 @@ function page(demos, executor_file, features)
                 class="demos", Symbol("aria-label") => "MantleToolbox WebGPU examples"),
             D.script(""; type="module", src=script);
             Symbol("data-executor") => executor, Symbol("data-features") => join(features, ' '),
+            Symbol("data-compiler-checks") => JSON3.write(compiler_checks),
             Symbol("data-tokenizer") => tokenizer, Symbol("data-flux-module") => flux_module)
     end
 end
@@ -195,18 +196,43 @@ function resource_summary(root, manifest, steps)
     return "≈ $size first-run download · $shader_lines WGSL lines · $(heap_mib(steps)) MiB GPU heap"
 end
 
-function capture_files(root, id; text=false)
+function compiler_check(root, steps)
+    # WebGPU exposes no feature flag for compiling compare-and-exchange.
+    # Pick a small pipeline from the capture so replay can reuse it.
+    candidates = NamedTuple[]
+    for step in steps
+        if step.name == "createPipeline"
+            push!(candidates, (; step.name, step.args, shader=step.args[2]))
+        elseif step.name == "createComputePipelines"
+            for pipeline in only(step.args)
+                push!(candidates, (; step.name, args=([pipeline],), shader=pipeline[3]))
+            end
+        end
+    end
+    sort!(candidates; by=entry -> filesize(joinpath(root, entry.shader.file)))
+    for (; name, args, shader) in candidates
+        source = open(joinpath(root, shader.file)) do io
+            read(get(shader, :gzip, false) ? Bonito.GzipDecompressorStream(io) : io, String)
+        end
+        occursin("atomicCompareExchangeWeak(", source) && return (; name, args)
+    end
+    return nothing
+end
+
+function capture_files(root, id, compiler_checks; text=false)
     poster, manifest = id * ".png", id * ".json"
     for file in (id == "qwen" ? (manifest, "qwen-license.txt") : text ? (manifest,) : (poster, manifest))
         isfile(joinpath(root, file)) || error("Missing WebGPU capture file: $file")
     end
     preview = text ? "" : "$poster?v=" * first(bytes2hex(open(sha256, joinpath(root, poster))), 12)
     capture = JSON3.read(read(joinpath(root, manifest)))
+    compiler_checks[manifest] = compiler_check(root, capture.steps)
     features = String[capture.features...]
     for spec in get(capture, :adapter_variants, ())
         filename = spec.file
         basename(filename) == filename || error("Invalid WebGPU graph variant path: $filename")
         variant = JSON3.read(read(joinpath(root, filename)))
+        compiler_checks[filename] = compiler_check(root, variant.steps)
         if haskey(spec, :subgroup)
             get(variant.requirements, :subgroup, nothing) == spec.subgroup ||
                 error("$filename must target $(spec.subgroup)-lane subgroups")
@@ -241,17 +267,18 @@ function export_page(output; selected=nothing)
     isfile(executor_source) || error("Missing Mantle WebGPU executor")
     isdir(joinpath(root, "store")) || error("Missing WebGPU capture store")
     demos = NamedTuple[]
+    compiler_checks = Dict{String,Any}()
     for demo in DEMO_CATALOG
         demo.id in selected || continue
         scenes = if demo.id == "hikari"
-            [merge(s, capture_files(root, s.id)) for s in HIKARI_SCENES
+            [merge(s, capture_files(root, s.id, compiler_checks)) for s in HIKARI_SCENES
              if isfile(joinpath(root, s.id * ".json"))]
         else
             ()
         end
-        push!(demos, (; demo..., capture_files(root, demo.id)..., scenes, models=()))
+        push!(demos, (; demo..., capture_files(root, demo.id, compiler_checks)..., scenes, models=()))
     end
-    text_models = [merge(model, capture_files(root, model.id; text=true))
+    text_models = [merge(model, capture_files(root, model.id, compiler_checks; text=true))
                    for model in models if model.id in selected]
     if !isempty(text_models)
         text = first(text_models)
@@ -259,13 +286,14 @@ function export_page(output; selected=nothing)
             scenes=(), models=text_models)))
     end
     if FLUX_EXAMPLE.id in selected
-        files = capture_files(root, FLUX_EXAMPLE.id)
+        files = capture_files(root, FLUX_EXAMPLE.id, compiler_checks)
         capture = JSON3.read(read(joinpath(root, files.manifest)))
         config = only(step.args for step in capture.steps if step.name == "fluxConfig")
         haskey(config, :weight_downloads) && error("Rebuild the FLUX capture with a browser-readable weight URL")
         resident_manifest = isfile(joinpath(root, "flux-klein-resident.json")) ? "flux-klein-resident.json" : ""
         if !isempty(resident_manifest)
             resident = JSON3.read(read(joinpath(root, resident_manifest)))
+            compiler_checks[resident_manifest] = compiler_check(root, resident.steps)
             staged_heap = heap_mib(capture.steps)
             resident_heap = heap_mib(resident.steps)
             files = merge(files, (; resources=replace(files.resources, "$staged_heap MiB GPU heap" =>
@@ -280,7 +308,7 @@ function export_page(output; selected=nothing)
     digest = first(bytes2hex(open(sha256, executor_source)), 16)
     executor_file = joinpath(root, "mantle-executor-$digest.js")
     isfile(executor_file) || cp(executor_source, executor_file)
-    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features);
+    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features, compiler_checks);
         asset_server=Bonito.AssetFolder(root, root))
     return root
 end
