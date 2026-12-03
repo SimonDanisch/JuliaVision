@@ -13,8 +13,8 @@ PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 
 [sources]
 DNNKernels = {path = "../DNNKernels"}
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
-Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/webgpu"}
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
+Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "main"}
 
 [extras]
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"

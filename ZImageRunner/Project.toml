@@ -13,7 +13,7 @@ PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 # being told where it lives. `[sources]` (Julia 1.11+) is how: `Pkg.instantiate`
 # fetches it from the URL below instead of failing with "package not found".
 [sources]
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
 
 # Without this `Pkg.test` gives the suite an environment with no `Test`, and
 # every generated runtests.jl dies on `using Test` before it asserts anything.
