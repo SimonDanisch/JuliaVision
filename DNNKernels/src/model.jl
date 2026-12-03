@@ -68,9 +68,9 @@ no-op for something that already lives on `backend` — the sampler hands its
 latent straight back to the transformer, so without that check every step would
 download and re-upload it.
 
-Residency is judged by the *kind* of backend rather than by equality: KA's
-`get_backend` rebuilds the descriptor, so `get_backend(a) == backend` is false
-even for an array allocated on exactly that device.
+Residency is `get_backend(a) == backend`, Mantle's "the same device": on Metal
+`get_backend` of an `MtlArray` is Metal.jl's backend, which is `==` the Mantle
+device the array lives on but not of its type.
 
 **A `Mantle.Buffer` and not a bare array.** It is the region, asked for as
 `Persistent()` with the usage bits `bufferusage(dev, T)` names, and freed by
@@ -90,7 +90,7 @@ toback(backend, r::Union{M.Buffer,M.GPURef}) = r
 
 function toback(backend, a::AbstractArray)
     isempty(a) && return a
-    KernelAbstractions.get_backend(a) isa typeof(backend) && return a
+    KernelAbstractions.get_backend(a) == backend && return a
     # A `Mantle.Buffer`: the pool region, asked for as `Persistent()` and with
     # the usage bits its element type wants, and freed by `Mantle.free!` — the
     # same verb the emit's own owned buffers take, so `releaseweights!` has one
@@ -375,7 +375,10 @@ function Model(graphs::Dict{String,Graph}, weights::AbstractDict;
                # `rifeweights`, `readsafetensors` at a call site. A caller that
                # wants to build two models from one checkpoint passes `false`
                # and pays the peak it asked for.
-               consume::Bool = true)
+               consume::Bool = true,
+               # Small interactive models can let the runtime collect normally
+               # and give the renderer a chance to run between uploads.
+               cooperative_upload::Bool = false)
     backend !== nothing && device !== nothing &&
         throw(ArgumentError("pass either `device` or `backend`, not both"))
     # What the host passes derive (a folded constant, a hoisted cast) is keyed
@@ -542,10 +545,14 @@ function Model(graphs::Dict{String,Graph}, weights::AbstractDict;
             # Every 32 and not every tensor because a full collection walks the
             # whole heap: at 298 tensors that is nine of them, and the load goes
             # from 2.4 s to 2.7 s for 6.9 GB of peak that is no longer paid.
-            n % 32 == 0 && GC.gc(true)
+            if cooperative_upload
+                yield()
+            else
+                n % 32 == 0 && GC.gc(true)
+            end
         end
         empty!(host)
-        GC.gc(true)
+        cooperative_upload || GC.gc(true)
         cache === nothing || closecache!(cache)
         policy === nothing || @info "Model: $nq of $(length(ks)) weights quantized ($(policy.name))" *
                                   (cache === nothing ? "" : ", $nc of them read from $(cache.dir)")

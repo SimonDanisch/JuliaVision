@@ -3473,7 +3473,7 @@ function emitop!(emitctx::EmitCtx, op::Op, ::Val{Symbol("grid_sampler_2d.default
     pad = mode == 1 ? :border : :zeros
     nd, W4, H4, C4 = flat4(out)
     M.dispatch!(emitctx.g, grid_sample2d_kernel!,
-                (out, x, grid, Val(align), Val(pad), W4, H4, C4), nd;
+                (out, x, grid, Val(align), Val(pad), W4, H4, C4, samplingprecision(emitctx.dev)), nd;
                 group = launchgroup(nd), name = op.id)
     return out
 end
@@ -3527,7 +3527,7 @@ function emitop!(emitctx::EmitCtx, op::Op,
                      Int32(a("arg9", 1)), Int32(a("arg10", 1)),
                      Int32(a("arg12", 1)), Val(mask !== nothing),
                      Int32(KW), Int32(KH), Int32(size(out, 1)), Int32(size(out, 2)),
-                     Int32(npix)),
+                     Int32(npix), samplingprecision(emitctx.dev)),
                     length(col); group = launchgroup((length(col),)),
                     name = "$(op.id).im2col")
         # `out` is `(W, H, Cout, N)` and its memory is `(W*H*N, Cout)`; `w` is
@@ -3555,7 +3555,7 @@ function emitop!(emitctx::EmitCtx, op::Op,
                  Int32(a("arg7", 0)), Int32(a("arg8", 0)),
                  Int32(a("arg9", 1)), Int32(a("arg10", 1)),
                  Int32(a("arg12", 1)), Int32(a("arg11", 1)),
-                 Val(mask !== nothing), W4, H4, C4),
+                 Val(mask !== nothing), W4, H4, C4, samplingprecision(emitctx.dev)),
                 nd; group = launchgroup(nd), name = op.id)
     return out
 end
@@ -4524,13 +4524,13 @@ function emitsdpa!(emitctx::EmitCtx, op::Op; dst = dest(emitctx, 0),
             "DNNKernels: `$(op.aten)` (op $(op.id)) wants $(cm), whose launch is " *
             "not split from `sdpa_coopmat!` yet, so it has no declared form. " *
             "See `flash_launches` for the shape a port takes.")
-        # `threepass!` stages its operands and reads them densely, so a
-        # descriptor is materialised here rather than inside it.
-        threepass!(emitctx, op, out,
-                   q isa StridedOperand ? operand(emitctx, op, 1) : q,
-                   k isa StridedOperand ? operand(emitctx, op, 2) : k,
-                   v isa StridedOperand ? operand(emitctx, op, 3) : v,
-                   bias, scale)
+        # The remaining kernels require dense operands.
+        qd = q isa StridedOperand ? operand(emitctx, op, 1) : q
+        kd = k isa StridedOperand ? operand(emitctx, op, 2) : k
+        vd = v isa StridedOperand ? operand(emitctx, op, 3) : v
+        fused = !coopmatkernels(caps) &&
+            scalarflash_dispatch!(emitctx, op, out, qd, kd, vd, bias, scale)
+        fused || threepass!(emitctx, op, out, qd, kd, vd, bias, scale)
         return sdparesults(emitctx, dst)
     end
     ns = plan.nsplit
@@ -4599,17 +4599,20 @@ function scalarflash_dispatch!(emitctx::EmitCtx, op::Op, out, q, k, v,
     E, Lq, H, B = size(q)
     Lk = size(k, 2)
     size(v, 1) == E || return false
-    BQ, BK, NT = 32, 32, 128
-    Lq % BQ == 0 && Lk % BK == 0 || return false
     caps = M.caps(emitctx.dev)
+    NT = 128
     NT <= caps.workgrouplimit || return false
-    flashfits(E, BQ, BK, NT, caps.sharedbudget) || return false
-    nd = (NT * div(Lq, BQ), H, B)
-    M.dispatch!(emitctx.g, attn_flash!,
-                (out, q, k, v, Float32(scale), Val(BQ), Val(BK), Val(E),
-                 Val(NT), Int32(Lk)), nd;
-                group = (NT, 1, 1), name = op.id)
-    return true
+    for tile in (32, 16)
+        Lq % tile == 0 && Lk % tile == 0 || continue
+        flashfits(E, tile, tile, NT, caps.sharedbudget) || continue
+        nd = (NT * div(Lq, tile), H, B)
+        M.dispatch!(emitctx.g, attn_flash!,
+                    (out, q, k, v, Float32(scale), Val(tile), Val(tile), Val(E),
+                     Val(NT), Int32(Lk)), nd;
+                    group = (NT, 1, 1), name = op.id)
+        return true
+    end
+    return false
 end
 
 """

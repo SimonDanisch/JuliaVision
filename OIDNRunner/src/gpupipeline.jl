@@ -82,7 +82,7 @@ function tileplan(d, w, h)
     return tw, th, tiles
 end
 
-function runtiles!(d, kind, net, t, tiles, src, ss, g1, s1, g2, s2, scale, dst, sd, invscale)
+function runtiles!(d, kind, net, t, tiles, src, ss, g1, s1, g2, s2, scale, dst, sd)
     be = d.backend
     for tile in tiles
         Mantle.kilaunch!(be, input_kernel!, t.input, src, g1, g2, Val(kind), Val(net.CI), Val(t.tw), Val(t.th),
@@ -90,7 +90,7 @@ function runtiles!(d, kind, net, t, tiles, src, ss, g1, s1, g2, s2, scale, dst, 
             ndrange = cld(t.tw * t.th, 256) * 256, workgroupsize = 256)
         forward!(be, net, t)
         Mantle.kilaunch!(be, output_kernel!, dst, t.output, Val(kind), Val(net.layers[:dec_conv1c].CO), Val(t.tw),
-            tile.ax, tile.ay, tile.x0, tile.y0, tile.left, tile.top, tile.nx, tile.ny, sd, invscale;
+            tile.ax, tile.ay, tile.x0, tile.y0, tile.left, tile.top, tile.nx, tile.ny, sd, 1.0f0 / scale;
             ndrange = cld(Int(tile.nx) * Int(tile.ny), 256) * 256, workgroupsize = 256)
     end
     return dst
@@ -101,9 +101,9 @@ auxguides!(d, img, sa, sn, t, tiles) = auxguides!(d, img, img.albedo, sa, img.no
 function auxguides!(d, img, albedo, sa, normal, sn, t, tiles)
     pl = planarstrides(img.w, img.h)
     runtiles!(d, :albedo, unet!(d, :albedo), t, tiles, albedo, sa, albedo, sa, albedo, sa,
-              1.0f0, img.galbedo, pl, 1.0f0)
+              1.0f0, img.galbedo, pl)
     runtiles!(d, :normal, unet!(d, :normal), t, tiles, normal, sn, normal, sn, normal, sn,
-              1.0f0, img.gnormal, pl, 1.0f0)
+              1.0f0, img.gnormal, pl)
     return pl
 end
 function download(a, w, h)
@@ -125,7 +125,7 @@ function gpudenoise(d, color, albedo, normal, clean_aux, s)
         g1, s1, g2, s2 = img.galbedo, pl, img.gnormal, pl
     end
     runtiles!(d, :hdr, unet!(d, :hdr), t, tiles, img.color, sc, g1, s1, g2, s2, s,
-              img.output, planarstrides(w, h), 1.0f0 / s)
+              img.output, planarstrides(w, h))
     return download(img.output, w, h)
 end
 
@@ -142,18 +142,20 @@ end
 """
     denoise!(d, out, color, albedo, normal; clean_aux = false, scale = nothing) -> out
 
-`color` denoised with its guides into `out`: w×h device matrices of three
-Float32 channels (`RGB{Float32}`, `Vec3f`) on `d`'s device, read and written
-where they are. Nothing crosses to the host but the input scale, which is
-computed on the device too (`deviceinputscale`).
+Denoise an `RGB{Float32}` device matrix `color` with its `albedo` and `normal`
+guides into `out`. Each matrix has the same dimensions and stores packed
+Float32 triplets on `d`'s device. The Float32 graph computes autoexposure there
+and submits preprocessing, inference and output conversion together.
 """
 function denoise!(d::OIDNDenoiser, out, color, albedo, normal; clean_aux::Bool = false, scale = nothing)
-    d.precision === Float16 || error("the device pipeline runs the Float16 networks; this denoiser is $(d.precision)")
-    KA.get_backend(color) == d.backend ||
-        error("the images are on $(KA.get_backend(color)), the denoiser on $(d.backend)")
+    images = (out, color, albedo, normal)
+    dev = check_denoise_images(d, images)
     return lock(d.lock) do
+        if d.precision === Float32
+            Mantle.run!(denoise_plan!(d, dev, images, clean_aux, scale))
+            return out
+        end
         w, h = size(color)
-        size(albedo) == size(normal) == size(out) == (w, h) || error("radiance, guides and output must match")
         s = scale === nothing ? deviceinputscale(d, color) : Float32(scale)
         isfinite(s) && s > 0 || error("input scale must be positive and finite")
         flat(a) = reinterpret(Float32, vec(a))
@@ -168,9 +170,146 @@ function denoise!(d::OIDNDenoiser, out, color, albedo, normal; clean_aux::Bool =
             g1, s1, g2, s2 = img.galbedo, pl, img.gnormal, pl
         end
         runtiles!(d, :hdr, unet!(d, :hdr), t, tiles, flat(color), il, g1, s1, g2, s2, s,
-                  flat(out), il, 1.0f0 / s)
+                  flat(out), il)
         return out
     end
+end
+
+function check_denoise_images(d, images)
+    dev = Mantle.todevice(d.backend)
+    all(a -> Mantle.todevice(KA.get_backend(a)) === dev, images) ||
+        throw(ArgumentError("all images must be on the denoiser's device"))
+    dims = size(first(images))
+    length(dims) == 2 && all(a -> size(a) == dims, images) || error("radiance, guides and output must match")
+    return dev
+end
+
+"""
+    prepare_denoise!(d, out, color, albedo, normal; clean_aux=false, scale=nothing)
+
+Upload weights and record the Float32 device plan for these image buffers.
+A subsequent `denoise!` with the same buffers and options replays the plan.
+Image contents are only read or written when the plan runs.
+"""
+function prepare_denoise!(d::OIDNDenoiser, out, color, albedo, normal; clean_aux::Bool=false, scale=nothing)
+    d.precision === Float32 || throw(ArgumentError("device plan preparation requires Float32 precision"))
+    images = (out, color, albedo, normal)
+    dev = check_denoise_images(d, images)
+    lock(d.lock) do
+        denoise_plan!(d, dev, images, clean_aux, scale)
+    end
+    return nothing
+end
+
+struct DenoiseGraph
+    images::Tuple
+    clean_aux::Bool
+    scale::Union{Nothing,Float32}
+    plan::Mantle.Plan
+end
+
+free!(graph::DenoiseGraph) = Mantle.free!(graph.plan)
+
+function denoise_plan!(d, dev, images, clean_aux, scale)
+    fixed_scale = scale === nothing ? nothing : Float32(scale)
+    fixed_scale === nothing || (isfinite(fixed_scale) && fixed_scale > 0) ||
+        throw(ArgumentError("input scale must be positive and finite"))
+    cached = get(d.workspace, :denoise_graph, nothing)
+    if cached === nothing || !all(map(===, cached.images, images)) ||
+            cached.clean_aux != clean_aux || cached.scale !== fixed_scale
+        if cached !== nothing
+            delete!(d.workspace, :denoise_graph)
+            free!(cached)
+        end
+        plan = build_denoise_graph(d, dev, images, clean_aux, fixed_scale)
+        cached = d.workspace[:denoise_graph] = DenoiseGraph(images, clean_aux, fixed_scale, plan)
+    end
+    return cached.plan
+end
+
+function build_denoise_graph(d, dev, images, clean_aux, scale)
+    out, color, albedo, normal = images
+    w, h = size(color)
+    g = Mantle.Graph(dev)
+    tw, th, tiles = tileplan(d, w, h)
+    il = interleaved(w)
+    flat(a) = reinterpret(Float32, vec(a))
+    c, a, n = flat(color), flat(albedo), flat(normal)
+    exposure = if scale === nothing
+        nw, nh = cld(w, 16), cld(h, 16)
+        lum = Mantle.Transient.Buffer(g, Float32, (nw * nh,))
+        s = Mantle.Transient.Buffer(g, Float32, (1,))
+        Mantle.dispatch!(g, binluminance_kernel!, (lum, color, Int32(nw), Int32(nh)),
+                         nw * nh; group = 128, name = "OIDN luminance bins")
+        Mantle.dispatch!(g, exposure_kernel!, (s, lum), 1; group = 1, name = "OIDN input scale")
+        s
+    else
+        scale
+    end
+    if !clean_aux
+        af = Mantle.Transient.Buffer(g, Float32, (3 * w * h,))
+        nf = Mantle.Transient.Buffer(g, Float32, (3 * w * h,))
+        denoise_tiles!(d, g, :albedo, tw, th, tiles, a, a, n, il, 1.0f0, af)
+        denoise_tiles!(d, g, :normal, tw, th, tiles, n, a, n, il, 1.0f0, nf)
+        a, n = af, nf
+    end
+    dest = flat(out)
+    # Each tile reads the original overlap, including pixels written by a previous tile.
+    overlaps = length(tiles) > 1 && any(img -> out === img || Base.mightalias(out, img), (color, albedo, normal))
+    target = overlaps ? Mantle.Transient.Buffer(g, Float32, (length(dest),)) : dest
+    denoise_tiles!(d, g, :hdr, tw, th, tiles, c, a, n, il, exposure, target)
+    if overlaps
+        Mantle.dispatch!(g, copy_denoised_pixels!, (dest, target), length(dest);
+                         group = 128, name = "OIDN copy denoised image")
+    end
+    plan = Mantle.Plan(g)
+    try
+        return Mantle.record!(plan)
+    catch
+        Mantle.free!(plan)
+        rethrow()
+    end
+end
+
+function copy_denoised_pixels!(dest, src)
+    i = KI.get_global_id().x
+    i <= length(src) && (@inbounds dest[i] = src[i])
+    return nothing
+end
+
+function denoise_tiles!(d, g, kind, tw, th, tiles, color, albedo, normal, il, scale, out)
+    model = model!(d, kind)
+    graph = model.graphs[MODEL_NAMES[kind]]
+    input_id, output_id = only(graph.inputs), only(graph.outputs)
+    channels = kind === :hdr ? 9 : 3
+    input = Mantle.Transient.Buffer(g, Float32, (tw, th, channels, 1))
+    dims = (h = th ÷ 16, w = tw ÷ 16)
+    strides = planarstrides(tw, th)
+    for t in tiles
+        Mantle.dispatch!(g, planar_input_kernel!,
+                         (input, color, albedo, normal, Val(kind), Val(channels), Val(tw), Val(th),
+                          t.ax, t.ay, t.x0, t.y0, t.rw, t.rh, il, il, il, scale, strides),
+                         tw * th; group = 128, name = "OIDN $kind input")
+        result = DNNKernels.emitgraph!(g, graph, model.weights, dims; inputs = Dict(input_id => input))
+        Mantle.dispatch!(g, planar_output_kernel!,
+                         (out, result[output_id], Val(kind),
+                          t.ax, t.ay, t.x0, t.y0, t.left, t.top, t.nx, t.ny, il, scale, strides),
+                         Int(t.nx) * Int(t.ny); group = 128, name = "OIDN $kind output")
+    end
+    return nothing
+end
+
+function exposure_kernel!(scale, lum)
+    total, count = 0.0f0, Int32(0)
+    for i in Int32(1):Int32(length(lum))
+        @inbounds l = lum[i]
+        if l > 1.0f-8
+            total += log2(l)
+            count += Int32(1)
+        end
+    end
+    @inbounds scale[1] = count > Int32(0) ? 0.18f0 / exp2(total / Float32(count)) : 1.0f0
+    return nothing
 end
 
 """

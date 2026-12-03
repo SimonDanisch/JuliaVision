@@ -45,6 +45,14 @@ const ST = DNNKernels.safetrunc
     @test sizeof(DNNKernels.SafeTrunc{Int32}()) == 0
 end
 
+@testset "resampling floor agrees with and without Float64" begin
+    limit = 2147483648.0f0
+    values = Float32[NaN, -Inf, Inf, -limit, prevfloat(limit), limit, -1.5, 0, 3.2]
+    for x in values
+        @test DNNKernels.samplefloor(Val(false), x) == DNNKernels.samplefloor(Val(true), x)
+    end
+end
+
 # The third conversion rule, and the one that had a throw path in a KERNEL.
 #
 # `Bool <: Integer` in Julia, so an `Int64 -> Bool` cast fell through to

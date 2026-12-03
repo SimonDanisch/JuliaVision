@@ -25,8 +25,8 @@ julia = "1.12"
 Vulkan = "0.7"
 VulkanCore = "2"
 [sources]
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
-Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "main"}
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
+Mantle = {url = "https://github.com/SimonDanisch/Mantle.jl", rev = "sd/webgpu"}
 
 [extras]
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"

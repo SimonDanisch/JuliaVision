@@ -1014,9 +1014,9 @@ end
 # (`_declaregreedy!`), so a pick from those is four bytes rather than a megabyte
 # and a host scan. Logits from anywhere else are scanned on the host.
 function _greedy(s::BonsaiSession, logits)
+    logits === s.logits && return Int(Mantle.readscalar(s.best))
     KernelAbstractions.synchronize(s.model.backend)
-    logits === s.logits || return argmax(Array(logits)) - 1
-    Int(only(Array(Mantle.storage(s.best))))
+    return argmax(Array(logits)) - 1
 end
 
 _declaregreedy!(s::BonsaiSession, g, logits) = declare_argmax!(g, s.best, logits; name="greedy")

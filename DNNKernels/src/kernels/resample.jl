@@ -280,6 +280,19 @@ function avg_pool2d!(out, x, kw::Integer, kh::Integer, sx::Integer, sy::Integer,
     return out
 end
 
+samplingprecision(dev) = Val(KI.supports_float64(dev))
+
+@inline samplefloor(::Val{true}, x::Float32) = safetrunc(Int32, floor(x))
+
+# Float32-to-Int32 comparisons can promote to Float64. These bounds are exact
+# powers of two and every Float32 between them fits in Int32 after flooring.
+@inline function samplefloor(::Val{false}, x::Float32)
+    isnan(x) && return Int32(0)
+    x >= 2147483648.0f0 && return typemax(Int32)
+    x <= -2147483648.0f0 && return typemin(Int32)
+    return unsafe_trunc(Int32, floor(x))
+end
+
 """
     grid_sample2d!(out, x, grid)
 
@@ -296,7 +309,7 @@ warp reveal black at the frame edge instead of smearing the border pixel.
 """
 function grid_sample2d_kernel!(out, x, grid, ::Val{ALIGN},
                                        ::Val{PAD}, W4::Int32, H4::Int32,
-                                       C4::Int32) where {ALIGN,PAD}
+                                       C4::Int32, fp64::Val) where {ALIGN,PAD}
     # 1-D ndrange + `coords4`, not `Tuple(KI.get_global_id())`: the tuple index costs
     # 3.5x at rank 4 here, and a bare copy over this ndrange was 88% of this
     # kernel's runtime. See `coords4`.
@@ -313,7 +326,7 @@ function grid_sample2d_kernel!(out, x, grid, ::Val{ALIGN},
                      ((gx + 1.0f0) * Float32(W) - 1.0f0) * 0.5f0 + 1.0f0
         py = ALIGN ? (gy + 1.0f0) * 0.5f0 * (Float32(H) - 1.0f0) + 1.0f0 :
                      ((gy + 1.0f0) * Float32(H) - 1.0f0) * 0.5f0 + 1.0f0
-        x0 = safetrunc(Int32, floor(px)); y0 = safetrunc(Int32, floor(py))
+        x0 = samplefloor(fp64, px); y0 = samplefloor(fp64, py)
         fx = px - Float32(x0); fy = py - Float32(y0)
         acc = zero(Float32)
         for dy in Int32(0):Int32(1), dx in Int32(0):Int32(1)
@@ -368,7 +381,7 @@ function grid_sample2d!(out, x, grid; align_corners::Bool = true, padding::Symbo
     backend = KernelAbstractions.get_backend(out)
     nd, W4, H4, C4 = flat4(out)
     harnesslaunch!(backend, grid_sample2d_kernel!, out, x, grid, Val(align_corners), Val(padding),
-                                   W4, H4, C4;
+                                   W4, H4, C4, samplingprecision(backend);
                                    ndrange = nd, workgroupsize = launchgroup(nd))
     return out
 end
@@ -396,7 +409,7 @@ function deform_conv2d_kernel!(out, x, offset, mask,
                                        sx::Int32, sy::Int32, px::Int32, py::Int32,
                                        dlx::Int32, dly::Int32, dg::Int32, groups::Int32,
                                        ::Val{HASMASK}, W4::Int32, H4::Int32,
-                                       C4::Int32) where {HASMASK}
+                                       C4::Int32, fp64::Val) where {HASMASK}
     # The bounds check `@kernel` used to insert. `launchgroup` fills a workgroup
     # up to 256 and need not divide the ndrange, so the last workgroup runs past
     # the end — `flat4` gives a flat count, not a multiple of the group.
@@ -427,7 +440,7 @@ function deform_conv2d_kernel!(out, x, offset, mask,
                     Float32(mask[i, j, dgi * Int32(KH) * Int32(KW) + tap + Int32(1), n]) : 1.0f0
                 sxp = Float32(x0 + (kw - Int32(1)) * dlx) + offx + 1.0f0
                 syp = Float32(y0 + (kh - Int32(1)) * dly) + offy + 1.0f0
-                xi0 = safetrunc(Int32, floor(sxp)); yi0 = safetrunc(Int32, floor(syp))
+                xi0 = samplefloor(fp64, sxp); yi0 = samplefloor(fp64, syp)
                 fx = sxp - Float32(xi0); fy = syp - Float32(yi0)
                 wv = Float32(w[kw, kh, ci, co])
                 sacc = zero(Float32)
@@ -457,7 +470,7 @@ function deform_conv2d!(out, x, offset, mask, w, bias;
                                    Int32(padding[1]), Int32(padding[2]),
                                    Int32(dilation[1]), Int32(dilation[2]),
                                    Int32(deform_groups), Int32(groups),
-                                   Val(mask !== nothing), W4, H4, C4;
+                                   Val(mask !== nothing), W4, H4, C4, samplingprecision(backend);
                                    ndrange = nd, workgroupsize = launchgroup(nd))
     return out
 end
@@ -488,7 +501,7 @@ function deform_im2col_kernel!(col, x, offset, mask,
                                        sx::Int32, sy::Int32, px::Int32, py::Int32,
                                        dlx::Int32, dly::Int32, dg::Int32,
                                        ::Val{HASMASK}, KW::Int32, KH::Int32,
-                                       W4::Int32, H4::Int32, NPIX::Int32) where {HASMASK}
+                                       W4::Int32, H4::Int32, NPIX::Int32, fp64::Val) where {HASMASK}
     # The bounds check `@kernel` used to insert: the ndrange is `length(col)` and
     # `launchgroup` need not divide it.
     KI.get_global_id().x <= length(col) || return nothing
@@ -513,7 +526,7 @@ function deform_im2col_kernel!(col, x, offset, mask,
                                    dgi * KH * KW + tap + Int32(1), n + Int32(1)]) : 1.0f0
         sxp = Float32(i * sx - px + kw * dlx) + offx + 1.0f0
         syp = Float32(j * sy - py + kh * dly) + offy + 1.0f0
-        xi0 = safetrunc(Int32, floor(sxp)); yi0 = safetrunc(Int32, floor(syp))
+        xi0 = samplefloor(fp64, sxp); yi0 = samplefloor(fp64, syp)
         fx = sxp - Float32(xi0); fy = syp - Float32(yi0)
         sacc = zero(Float32)
         for ddy in Int32(0):Int32(1), ddx in Int32(0):Int32(1)

@@ -105,7 +105,7 @@ function model!(d, kind)
         end
         model = DNNKernels.Model(
             Dict(name => graph), weights;
-            backend = d.backend
+            backend = d.backend, cooperative_upload = true
         )
         if d.precision === Float16 && d.fuseconv
             model.graphs[name] = fusedgraph(model.graphs[name])

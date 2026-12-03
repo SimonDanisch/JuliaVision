@@ -452,7 +452,7 @@ end
 
 function decoderproductmode(device)
     Mantle.native_gemm_available(device, Float16, Float16, Float32) && return Val(:native)
-    return DNNKernels.caps(device).coopmat ? Val(:cooperative) : Val(:scalar)
+    return DNNKernels.coopmatkernels(Mantle.caps(device)) ? Val(:cooperative) : Val(:scalar)
 end
 
 """How many partial planes [`product!`](@ref) writes for an `M x N x K` product."""

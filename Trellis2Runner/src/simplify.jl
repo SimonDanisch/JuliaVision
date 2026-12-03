@@ -69,7 +69,6 @@ function simplifystep(dev::Mantle.Device, V::Mantle.Buffer, F::Mantle.Buffer, th
     boundary = fill!(Mantle.Buffer(dev, UInt8, nv), 0)
     Q = Mantle.Buffer(dev, Float32, (10, nv))
     cost = Mantle.Buffer(dev, Float32, ne)
-    best = fill!(Mantle.Buffer(dev, UInt64, nf), typemax(UInt64))
     vkept = fill!(Mantle.Buffer(dev, Int32, nv), 1)
     fkept = fill!(Mantle.Buffer(dev, Int32, nf), 1)
     g = Mantle.Graph(dev)
@@ -78,7 +77,7 @@ function simplifystep(dev::Mantle.Device, V::Mantle.Buffer, F::Mantle.Buffer, th
     Mantle.dispatch!(g, quadrics!, (Q, V, F, v2f, off, nv), nv; name = "simplify/quadrics")
     Mantle.dispatch!(g, collapsecost!, (cost, V, F, v2f, off, edges, boundary, Q, lambda_edge_length,
                                         lambda_skinny, ne), ne; name = "simplify/cost")
-    Mantle.dispatch!(g, propagate!, (best, edges, v2f, off, cost, ne), ne; name = "simplify/propagate")
+    best = propagatekeys!(Val(Mantle.supports_int64_atomics(dev)), g, edges, v2f, off, cost, ne, nf)
     Mantle.dispatch!(g, collapse!, (V, F, edges, v2f, off, cost, best, boundary, thresh, vkept, fkept, ne), ne;
                      name = "simplify/collapse")
     runonce!(g)
@@ -90,7 +89,7 @@ function simplifystep(dev::Mantle.Device, V::Mantle.Buffer, F::Mantle.Buffer, th
     Mantle.dispatch!(g, compactvertices!, (V2, V, vkept, vid, nv), nv; name = "simplify/compact vertices")
     Mantle.dispatch!(g, compactfaces!, (F2, F, fkept, fid, vid, nf), nf; name = "simplify/compact faces")
     runonce!(g)
-    for b in (cnt, off, v2f, ecnt, eoff, edges, efaces, boundary, Q, cost, best, vkept, fkept, vid, fid, V, F)
+    for b in (cnt, off, v2f, ecnt, eoff, edges, efaces, boundary, Q, cost, best..., vkept, fkept, vid, fid, V, F)
         Mantle.free!(b)
     end
     return V2, F2
@@ -311,6 +310,52 @@ end
 """`(cost, edge)` as one key whose unsigned order is the cost's, then the edge's."""
 @inline packcost(c::Float32, e) = (UInt64(reinterpret(UInt32, c)) << 32) | UInt64(e % UInt32)
 
+function propagatekeys!(::Val{true}, g, edges, v2f, off, cost, ne, nf)
+    best = fill!(Mantle.Buffer(g.dev, UInt64, nf), typemax(UInt64))
+    Mantle.dispatch!(g, propagate!, (best, edges, v2f, off, cost, ne), ne; name = "simplify/propagate")
+    return (best,)
+end
+
+function propagatekeys!(::Val{false}, g, edges, v2f, off, cost, ne, nf)
+    costs = fill!(Mantle.Buffer(g.dev, UInt32, nf), typemax(UInt32))
+    ids = fill!(Mantle.Buffer(g.dev, UInt32, nf), typemax(UInt32))
+    Mantle.dispatch!(g, propagateword!, (costs, nothing, edges, v2f, off, cost, ne, Val(:cost)),
+                     ne; name = "simplify/minimum cost")
+    Mantle.dispatch!(g, propagateword!, (ids, costs, edges, v2f, off, cost, ne, Val(:edge)),
+                     ne; name = "simplify/minimum edge")
+    return (costs, ids)
+end
+
+@inline function minimizeword!(::Val{:cost}, best, _, f, bits, e)
+    Atomix.@atomic :monotonic min(best[f], bits)
+    return nothing
+end
+
+@inline function minimizeword!(::Val{:edge}, best, mincost, f, bits, e)
+    @inbounds if bits == mincost[f]
+        Atomix.@atomic :monotonic min(best[f], e)
+    end
+    return nothing
+end
+
+"""Take the minimum unsigned cost first, then the minimum edge among tied costs."""
+function propagateword!(best, mincost, edges, v2f, off, cost, ne, mode)
+    e = KI.get_global_id().x
+    e <= ne || return nothing
+    @inbounds bits = reinterpret(UInt32, cost[e])
+    for w in 1:2
+        @inbounds v = edges[w, e]
+        @inbounds for i in (off[v] + 1):off[v + 1]
+            minimizeword!(mode, best, mincost, v2f[i], bits, e % UInt32)
+        end
+    end
+    return nothing
+end
+
+@inline bestkey(best::Tuple{Any}, f) = @inbounds best[1][f]
+@inline bestkey(best::Tuple{Any,Any}, f) =
+    @inbounds (UInt64(best[1][f]) << 32) | UInt64(best[2][f])
+
 """Every face at either end of an edge keeps the least key of those edges."""
 function propagate!(best, edges, v2f, off, cost, ne)
     e = KI.get_global_id().x
@@ -339,7 +384,7 @@ function collapse!(V, F, edges, v2f, off, cost, best, boundary, thresh, vkept, f
     key = packcost(c, e)
     for w in (a, b)
         @inbounds for i in (off[w] + 1):off[w + 1]
-            best[v2f[i]] == key || return nothing
+            bestkey(best, v2f[i]) == key || return nothing
         end
     end
     p = collapsepoint(V, boundary, a, b)

@@ -17,7 +17,7 @@ PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 # fetches it from the URL below instead of failing with "package not found".
 
 [sources]
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
 
 # `Pkg.test` runs the suite in its own environment, which gets the package's deps
 # plus whatever `[targets] test` names — and nothing else. Without this, every

@@ -22,7 +22,7 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 
 # Lava is not in the General registry; see Hunyuan3DRunner's Project.toml.
 [sources]
-Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "main"}
+Lava = {url = "https://github.com/SimonDanisch/Lava.jl", rev = "sd/webgpu"}
 
 [extras]
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
