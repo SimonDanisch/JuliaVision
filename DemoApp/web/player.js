@@ -2,6 +2,7 @@ const root = new URL("./", document.baseURI);
 const methods = new Set([
     "createBuffer", "createHeaps", "createReadback", "destroyBuffer", "writeBuffer",
     "readBuffer", "readMapped", "createPipeline", "createComputePipelines", "createRenderPipeline",
+    "bindComputePipelines",
     "createAttachment", "createTexture", "uploadTexture", "retireTextures", "record", "forget",
     "submit", "replay", "runGraph", "finish",
 ]);
@@ -399,6 +400,7 @@ function loadSteps(steps, signal, bitmap, repeatFrom, repeatTo, inputRect, setup
 
 let active;
 let running;
+let hikariRuntime;
 let handoff = Promise.resolve();
 const pageOptions = document.querySelector("[data-executor]").dataset;
 const features = (pageOptions.features ?? "").split(" ").filter(Boolean);
@@ -734,7 +736,7 @@ function pipelineError(reply) {
     return new Error(message);
 }
 
-async function loadCapture(manifest, signal) {
+async function loadCapture(manifest, signal, adapter) {
     async function read(name) {
         const response = await fetchDemoFile(new URL(name, root), { signal, cache: "no-cache" });
         if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
@@ -746,12 +748,85 @@ async function loadCapture(manifest, signal) {
     const result = await read(manifest);
     const { capture } = result;
     if (!capture.adapter_variants?.length) return result;
-    const adapter = await waitForGPU(navigator.gpu.requestAdapter(), signal);
+    if (adapter === undefined) adapter = await waitForGPU(navigator.gpu.requestAdapter(), signal);
     if (!adapter) return result;
     const alternate = capture.adapter_variants.find(({ subgroup, limits = {} }) =>
         (subgroup === undefined || adapter.info?.subgroupMaxSize === subgroup) &&
         Object.entries(limits).every(([name, value]) => adapter.limits[name] >= value));
     return alternate ? read(alternate.file) : result;
+}
+
+function collectGateKinds(value, kinds) {
+    if (value === null || typeof value !== "object") return;
+    if (value.gate !== undefined) kinds.add(value.counter === undefined ? "predicate" : "counted");
+    for (const child of Object.values(value)) collectGateKinds(child, kinds);
+}
+
+function registerHikariPipelines(step, heaps, descriptors) {
+    const requests = step.name === "createPipeline" ? [step.args] :
+        step.args[0].map(([slot, , shader]) => [slot, shader, "main"]);
+    return requests.map(([slot, shader, entry]) => {
+        const key = JSON.stringify([heaps, entry, shader.file]);
+        if (!descriptors.has(key)) descriptors.set(key, { key, heaps, entry, shader });
+        return [slot, key];
+    });
+}
+
+async function loadHikariRuntime(card, signal) {
+    const manifests = [...new Set([card.dataset.manifest,
+        ...Array.from(card.querySelectorAll("[data-hikari-scene] option"), option => option.value)])];
+    const adapter = await waitForGPU(navigator.gpu.requestAdapter(), signal);
+    const scenes = new Map(await Promise.all(manifests.map(async name =>
+        [name, await loadCapture(name, signal, adapter)])));
+    const descriptors = new Map();
+    const limits = {};
+    const requiredFeatures = new Set();
+    let subgroup;
+    const requireLimit = (name, value) => { limits[name] = Math.max(limits[name] ?? 0, value); };
+    for (const [name, scene] of scenes) {
+        const { capture, compilerCheck } = scene;
+        const heap = capture.steps.find(step => step.name === "createHeaps");
+        if (!heap) throw new Error("Missing heap layout for " + name);
+        const [ids, size, gateShaders] = heap.args;
+        const heaps = ids.length;
+        requireLimit("maxBufferSize", size);
+        requireLimit("maxStorageBufferBindingSize", size);
+        for (const [limit, value] of Object.entries(capture.requirements?.limits ?? {})) {
+            requireLimit(limit, value);
+        }
+        for (const feature of capture.features) requiredFeatures.add(feature);
+        if (capture.requirements?.subgroup) {
+            if (subgroup && subgroup !== capture.requirements.subgroup) {
+                throw new Error("The Hikari scenes require different WebGPU subgroup sizes");
+            }
+            subgroup = capture.requirements.subgroup;
+        }
+        // Check a small shader before requesting the larger shader assets.
+        if (compilerCheck) registerHikariPipelines(compilerCheck, heaps, descriptors);
+        const kinds = new Set();
+        collectGateKinds(capture.steps, kinds);
+        requireLimit("maxStorageBuffersPerShaderStage", heaps + (kinds.has("counted") ? 2 : 1));
+        const gates = {};
+        for (const gate of kinds) {
+            const shader = gateShaders?.[gate];
+            const key = JSON.stringify([heaps, gate, shader?.file ?? null]);
+            if (!descriptors.has(key)) descriptors.set(key, { key, heaps, entry: "main", shader, gate });
+            gates[gate] = key;
+        }
+        capture.steps = capture.steps.map(step => {
+            if (step === heap) return { ...step, args: [ids, size, null, gates] };
+            if (step.name === "createPipeline" || step.name === "createComputePipelines") {
+                return { name: "bindComputePipelines", args: [registerHikariPipelines(step, heaps, descriptors)] };
+            }
+            if (step.name === "createRenderPipeline") {
+                throw new Error("Hikari's compute runtime does not include raster pipelines");
+            }
+            return step;
+        });
+        scene.compilerCheck = undefined;
+    }
+    return { scenes, descriptors: [...descriptors.values()],
+             required: { limits, features: [...requiredFeatures], subgroup }, library: null };
 }
 
 async function runDemo(card, stopSignal, {
@@ -772,7 +847,10 @@ async function runDemo(card, stopSignal, {
     const awaitGPU = operation => waitForGPU(operation, signal, () => { interruptedWork = operation; });
     try {
         showStatus(card, notice, true);
-        const { capture, compilerCheck } = await loadCapture(manifest, signal);
+        const hikari = card.id === "hikari" ? (hikariRuntime ??= await loadHikariRuntime(card, signal)) : null;
+        const scene = hikari ? hikari.scenes.get(manifest) : await loadCapture(manifest, signal);
+        if (!scene) throw new Error("Missing scene in the prepared Hikari runtime: " + manifest);
+        const { capture, compilerCheck } = scene;
         const textConfig = capture.steps.find(step => step.name === "text")?.args;
         const fluxConfig = capture.steps.find(step => step.name === "fluxConfig")?.args;
         let textPrompt, readTextPrompt;
@@ -802,7 +880,7 @@ async function runDemo(card, stopSignal, {
             limits.maxBufferSize = limits.maxStorageBufferBindingSize = heaps[1];
             limits.maxStorageBuffersPerShaderStage = heaps[0].length + 1;
         }
-        const opening = webgpu.open(undefined, features, 1, capture.portable_compute ?? !requirements, {
+        const opening = webgpu.open(undefined, features, 1, hikari ? true : capture.portable_compute ?? !requirements, hikari?.required ?? {
             features: capture.features, limits, subgroup: requirements?.subgroup,
         }).then(info => {
             if (signal.aborted) webgpu.close(info.id, false);
@@ -817,6 +895,23 @@ async function runDemo(card, stopSignal, {
         signal.throwIfAborted();
         if (requirements?.subgroup && info.subgroupSize !== requirements.subgroup) {
             throw new Error(`This model requires ${requirements.subgroup}-lane WebGPU subgroups.`);
+        }
+        if (hikari && !webgpu.reuseComputeLibrary(id, hikari.library)) {
+            phase = "preparing Hikari shaders";
+            let compiled = 0;
+            const total = hikari.descriptors.length;
+            showStatus(card, `Compiling Hikari shaders… 0/${total}`, true);
+            const result = await awaitGPU(webgpu.prepareComputeLibrary(id, hikari.descriptors, async shader => {
+                signal.throwIfAborted();
+                const source = await materialize(shader, signal, null, null,
+                    () => showStatus(card, `Loading Hikari shaders… ${compiled}/${total}`, true));
+                signal.throwIfAborted();
+                showStatus(card, `Compiling Hikari shaders… ${compiled}/${total}`, true);
+                return source;
+            }, count => { compiled = count; }));
+            if (result.failure) throw pipelineError(result.failure);
+            hikari.library = result.library;
+            signal.throwIfAborted();
         }
         const repeatTo = capture.steps.findIndex(step => step.name === "repeat");
         const fluxStart = capture.steps.findIndex(step => step.name === "fluxNext") + 1;
@@ -1076,6 +1171,7 @@ async function runDemo(card, stopSignal, {
 }
 
 async function runSelectedDemo(card, signal) {
+    if (card.id !== "hikari") hikariRuntime = undefined;
     let resident = card.dataset.residentManifest;
     let notice;
     let recovered = false;

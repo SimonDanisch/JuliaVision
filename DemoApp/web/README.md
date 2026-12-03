@@ -76,9 +76,11 @@ fields before capture. The portable export uses 384-pixel OIDN tiles. Adapters
 that can bind a single 896 MiB storage buffer can use a full-frame OIDN pass.
 
 The shared Hikari player denoises every accumulated sample when the export uses
-one tile, and every ten samples when it uses overlapping tiles. Switching scenes
-reuses compiled WebGPU pipelines with matching shaders and buffer bindings,
-while releasing the previous scene's GPU buffers.
+one tile, and every ten samples when it uses overlapping tiles. The first Start
+prepares one pipeline library for every available Hikari scene on the selected
+adapter. Staying in Hikari retains the library across Stop and scene switches.
+Each switch releases the old scene buffers and loads the new scene's data and
+Mantle graph. Opening a different demo releases the Hikari library.
 
 To include Qwen, pass `--qwen-checkpoint DIR` with the checkpoint, its
 safetensors index, `config.json`, `tokenizer.json`, and `LICENSE` from

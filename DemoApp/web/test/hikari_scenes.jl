@@ -17,6 +17,14 @@ function smoke_hikari_scenes(url)
                 const stop = card.querySelector('[data-toggle]');
                 const status = () => card.querySelector('[role=status]').textContent;
                 const pause = () => new Promise(resolve => setTimeout(resolve, 70));
+                let compilations = 0;
+                for (const method of ['createComputePipeline', 'createComputePipelineAsync']) {
+                    const compile = GPUDevice.prototype[method];
+                    GPUDevice.prototype[method] = function (...args) {
+                        compilations++;
+                        return compile.apply(this, args);
+                    };
+                }
                 const presets = Array.from(picker.options, option => option.value);
                 if (presets.length < 2) throw new Error('Expected a captured scene preset');
                 const viewport = card.querySelector('.hikari-image');
@@ -42,6 +50,7 @@ function smoke_hikari_scenes(url)
                     if (detail.textContent !== description || resources.textContent !== estimate || !estimate.includes('GPU heap')) {
                         throw new Error('Wrong description or resource estimate for ' + id);
                     }
+                    const compiledBeforeStart = compilations;
                     estimates.push(estimate);
                     const start = performance.now();
                     const stages = new Map();
@@ -77,6 +86,9 @@ function smoke_hikari_scenes(url)
                     const stopEnd = Date.now() + 15000;
                     while (picker.disabled && Date.now() < stopEnd) await pause();
                     if (picker.disabled || status() !== 'Stopped') throw new Error(id + ' did not stop');
+                    if (frames.length > 1 && compilations !== compiledBeforeStart) {
+                        throw new Error(id + ' compiled additional shaders during a scene switch');
+                    }
                 }
                 return [frames.length, new Set(frames).size, new Set(estimates).size, timings];
             })()
