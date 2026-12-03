@@ -70,8 +70,7 @@ end
 function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, target=STUDIO_TARGET,
                 fov=STUDIO_FOV, min_eye_radius=0f0, camera_exclusion_box=nothing,
                 max_depth=24, has_infinite_lights=false, sensor=nothing,
-                denoise_tilesize=HIKARI_RESOLUTION, first_denoise_samples=4, denoise_every=10,
-                exposure=1f0)
+                denoise_tilesize=HIKARI_RESOLUTION, first_denoise_samples=4, exposure=1f0)
     scene = scene_builder(device)
     film, camera = studio_film(device, HIKARI_RESOLUTION; eye, target, fov)
     integrator = Hikari.VolPath(; samples=1, max_depth)
@@ -90,6 +89,7 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
         motion_passes = prepare_hikari_motion!(scene, motion_film, motion_camera, motion_integrator; exposure)
 
         denoiser = OIDNRunner.OIDNDenoiser(; backend=device, precision=Float32, tilesize=denoise_tilesize)
+        _, _, denoise_tiles = OIDNRunner.tileplan(denoiser, size(film.framebuffer)...)
         filtered = similar(film.framebuffer)
         camera_ref = integrator.perrun.camera
         guide_camera = StudioGuideCamera(Mantle.storage(camera_ref))
@@ -131,7 +131,7 @@ function hikari(c, device; scene_builder=StudioLogo.scene, eye=STUDIO_EYE, targe
         c.steps[marker] = (; name="camera", args=(; reset, sample, guides, preview, denoise,
             last, motion, matrices, eye=Tuple(eye), target=Tuple(target), fov,
             min_eye_radius, camera_exclusion_box, initial_samples=first_denoise_samples,
-            first_denoise_samples, denoise_every))
+            first_denoise_samples, denoise_tiles=length(denoise_tiles)))
         @assert all(step -> step.name in ("submit", "runGraph", "finish", "readBuffer", "frame"),
                     @view c.steps[reset+1:end])
         return image

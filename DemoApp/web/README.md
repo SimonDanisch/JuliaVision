@@ -72,9 +72,13 @@ four NanoVDB fields and `ready.json` from one saved simulation frame. Use the
 film project's `tools/chop.jl`. The capture traces frame 144’s original water
 level set directly and bakes the film's ripple texture and seafloor. It
 averages the whitewater fields to 5 cm voxels. It combines scattering
-fields before capture and uses 256-pixel OIDN tiles.
-Adapters that can bind a single 896 MiB storage buffer use the capture with
-a 128-pixel camera preview and full-resolution settled frames.
+fields before capture. The portable export uses 384-pixel OIDN tiles. Adapters
+that can bind a single 896 MiB storage buffer can use a full-frame OIDN pass.
+
+The shared Hikari player denoises every accumulated sample when the export uses
+one tile, and every ten samples when it uses overlapping tiles. Switching scenes
+reuses compiled WebGPU pipelines with matching shaders and buffer bindings,
+while releasing the previous scene's GPU buffers.
 
 To include Qwen, pass `--qwen-checkpoint DIR` with the checkpoint, its
 safetensors index, `config.json`, `tokenizer.json`, and `LICENSE` from

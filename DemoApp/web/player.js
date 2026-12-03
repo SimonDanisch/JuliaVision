@@ -544,6 +544,25 @@ function studioCamera(card, { eye, target, fov, min_eye_radius = 0, camera_exclu
     };
 }
 
+function hikariDenoiseInterval(config, steps) {
+    let tiles = config.denoise_tiles;
+    if (tiles === undefined) {
+        // Older exports omit the tile count. Each HDR input pass starts a tile.
+        const recordings = new Map(steps.filter(step => step.name === "record").map(step => step.args));
+        tiles = 0;
+        for (const step of steps.slice(config.denoise, config.last)) {
+            const ids = step.name === "runGraph" ? step.args[0].batches.flat() :
+                step.name === "replay" ? step.args[0] : [];
+            for (const id of ids) {
+                for (const command of recordings.get(id) ?? []) {
+                    if (command.name === "OIDN hdr input") tiles++;
+                }
+            }
+        }
+    }
+    return tiles === 1 ? 1 : 10;
+}
+
 async function runHikari(card, camera, config, steps, loadStep, execute, signal) {
     const canvas = card.querySelector("canvas");
     const poster = card.querySelector("img");
@@ -578,7 +597,7 @@ async function runHikari(card, camera, config, steps, loadStep, execute, signal)
     let revision = samples ? 0 : -1;
     let previewRevision = 0;
     const firstDenoise = config.first_denoise_samples ?? 4;
-    const denoiseEvery = config.denoise_every ?? 10;
+    const denoiseEvery = hikariDenoiseInterval(config, steps);
     let nextDenoise = samples ? samples + denoiseEvery : firstDenoise;
     while (true) {
         signal.throwIfAborted();
@@ -749,8 +768,8 @@ async function runDemo(card, stopSignal, {
     let bitmap, webgpu, id, unwatchDevice;
     let phase = "opening the device";
     let queued = 0;
-    let abandonedGPU = false;
-    const awaitGPU = operation => waitForGPU(operation, signal, () => { abandonedGPU = true; });
+    let interruptedWork;
+    const awaitGPU = operation => waitForGPU(operation, signal, () => { interruptedWork = operation; });
     try {
         showStatus(card, notice, true);
         const { capture, compilerCheck } = await loadCapture(manifest, signal);
@@ -823,6 +842,7 @@ async function runDemo(card, stopSignal, {
         const points = [];
         let selectedPoints, prompt, scores;
         let promptIndex, promptLimit;
+        const stillRunning = () => !signal.aborted;
         const replayWindow = cameraConfig && recovering ? 1 : cameraConfig?.motion ? 2 : 8;
         let preparedGraphs = new WeakMap();
         async function execute(step, args, shouldContinue) {
@@ -840,7 +860,7 @@ async function runDemo(card, stopSignal, {
                     preparedGraphs.set(args, graph);
                 }
                 const options = cameraConfig ? {
-                    batchesPerFence: replayWindow, shouldContinue,
+                    batchesPerFence: replayWindow, shouldContinue: shouldContinue ?? stillRunning,
                     maxCommands: !recovering && camera?.settled ? 32 : 16,
                 } : step.name === "submit" ? { maxCommands: Infinity } : undefined;
                 operation = webgpu.callGraph(graph, [], options);
@@ -1037,18 +1057,20 @@ async function runDemo(card, stopSignal, {
         cleanup.abort();
         bitmap?.close();
         if (id !== undefined) {
-            // Finish submissions before the next demo can allocate resources.
-            // Keep the device and its bounded pipeline cache on an ordinary stop.
-            if (!lost.signal.aborted && !abandonedGPU) {
+            // A stop can interrupt the wait while a readback or bounded batch
+            // is still using the scene's buffers. Drain it before releasing them.
+            if (!lost.signal.aborted) {
                 try {
-                    await waitForGPU(webgpu.finish(id), AbortSignal.timeout(5000));
+                    const drain = AbortSignal.any([lost.signal, AbortSignal.timeout(5000)]);
+                    if (interruptedWork) await waitForGPU(interruptedWork, drain);
+                    await waitForGPU(webgpu.finish(id), drain);
                 } catch (error) {
                     lost.abort(error);
                     if (!stopSignal.aborted) console.error("WebGPU cleanup failed", error);
                 }
             }
             unwatchDevice?.();
-            webgpu.close(id, !lost.signal.aborted && !abandonedGPU);
+            webgpu.close(id, !lost.signal.aborted);
         }
     }
 }
