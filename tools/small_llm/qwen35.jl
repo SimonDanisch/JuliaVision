@@ -68,12 +68,9 @@ end
 
 # Read one row of the tied projection without materializing a second, dense
 # copy of the vocabulary. Q6_K's four planes are contiguous by vocabulary row.
-function embedding_q6k!(out, ql, qh, sc, d, token, width::Int32)
-    i = Int32(KI.get_global_id().x) - Int32(1)
-    i < width || return nothing
+@inline function embedding_q6k_value(ql, qh, sc, d, row::Int32, i::Int32, width::Int32)
     b, j = i >> 8, i & Int32(255)
     half, quadrant, lane = j >> 7, (j >> 5) & Int32(3), j & Int32(31)
-    @inbounds row = token[1]
     block = row * (width >> 8) + b
     lo = (half << 6) + ((quadrant & Int32(1)) << 5) + lane
     hi = (half << 5) + lane
@@ -84,7 +81,14 @@ function embedding_q6k!(out, ql, qh, sc, d, token, width::Int32)
         high_shift = ((hi & Int32(3)) << 3) + (quadrant << 1)
         q = ((low >> low_shift) & 0x0f) | (((high >> high_shift) & 0x03) << 4)
         scale = Float32(d[block + Int32(1)]) * Float32(DK.q6k_scale(sc[block + Int32(1)], j >> 4))
-        out[i + Int32(1)] = scale * Float32(Int32(q) - Int32(32))
+        return scale * Float32(Int32(q) - Int32(32))
+    end
+end
+
+function embedding_q6k!(out, ql, qh, sc, d, token, width::Int32)
+    i = Int32(KI.get_global_id().x) - Int32(1)
+    if i < width
+        @inbounds out[i + Int32(1)] = embedding_q6k_value(ql, qh, sc, d, token[1], i, width)
     end
     return nothing
 end

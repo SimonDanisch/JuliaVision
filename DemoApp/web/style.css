@@ -14,6 +14,7 @@ h2 { margin: 0; letter-spacing: -.035em; }
 main h1, .demo h2 { color: #f1f1eb; }
 p { color: #b6beb3; margin: .4rem 0 0; }
 .demos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; align-items: start; }
+.docs-assistant { grid-template-columns: minmax(0, 1fr); max-width: 48rem; }
 @media (max-width: 48rem) { .demos { grid-template-columns: minmax(0, 1fr); } }
 .demo { background: #191c1b; border: 1px solid #333734; border-radius: 1rem; padding: 1.15rem; }
 .image { margin: 1rem 0; border-radius: .5rem; background: #0c0e0e; overflow: hidden; display: grid; place-items: center; }
@@ -24,9 +25,12 @@ p { color: #b6beb3; margin: .4rem 0 0; }
 .camera-help { font-size: .9rem; }
 .resources { font-size: .84rem; margin: 0 0 .7rem; }
 .text-demo { margin: 1rem 0; }
-.text-demo textarea, .text-demo pre { box-sizing: border-box; width: 100%; font: inherit; }
+.text-demo textarea { box-sizing: border-box; width: 100%; font: inherit; }
 .text-demo textarea { display: block; margin-top: .35rem; padding: .5rem; resize: vertical; }
-.text-demo pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.text-demo [data-text-output] { margin-top: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.text-demo [data-text-output] pre { padding: .75rem; background: #141716; border-radius: .4rem; overflow: auto; }
+.text-demo [data-docs-sources] details { margin-top: 1rem; }
+.text-demo [data-docs-sources] li p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .segmentation { position: relative; }
 .segmentation canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .point-select { cursor: crosshair; }

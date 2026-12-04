@@ -9,6 +9,22 @@ function embedding_batch!(out,weight,tokens,width::Int32,total::Int32)
     nothing
 end
 
+function embedding_batch_q6k!(out, ql, qh, sc, d, tokens, width::Int32, total::Int32)
+    i = Int32(KI.get_global_id().x) - Int32(1)
+    if i < total
+        col, row = divrem(i, width)
+        @inbounds out[i + Int32(1)] =
+            embedding_q6k_value(ql, qh, sc, d, tokens[col + Int32(1)], row, width)
+    end
+    nothing
+end
+
+declare_embedding_batch!(g, out, weight, tokens, width, n) =
+    dispatch(g, embedding_batch!, (out, weight, tokens, Int32(width), Int32(width*n)), width*n; name="prompt.embedding")
+declare_embedding_batch!(g, out, weight::DK.Q6KMatrix, tokens, width, n) =
+    dispatch(g, embedding_batch_q6k!,
+        (out, DK.kqarrays(weight)..., tokens, Int32(width), Int32(width*n)), width*n; name="prompt.embedding")
+
 function prompt_positions!(positions,start,n::Int32)
     i=Int32(KI.get_global_id().x)
     i<=n && (@inbounds positions[i]=start[1]+i-Int32(1))
@@ -96,7 +112,7 @@ end
 # kernel and its activation precision from the column count and capabilities.
 linear_batch!(g::DK.SemanticGraph,out,A::DK.KQuantMatrix,x,n;name)=linear!(g,out,A,x;name)
 
-for (kernel,writes) in ((embedding_batch!,(1,)),(prompt_positions!,(1,)),(advance_prompt!,(1,2,3)))
+for (kernel,writes) in ((embedding_batch!,(1,)),(embedding_batch_q6k!,(1,)),(prompt_positions!,(1,)),(advance_prompt!,(1,2,3)))
     @eval DK.kernelresults(::typeof($kernel))=$writes
 end
 
@@ -130,8 +146,7 @@ function record_prefill(s::Session,n::Int)
         pa=batched ? nothing : Mantle.Transient.Buffer(g,Float32,(nqh*chunks*256,))
         wt(name)=m.weights[name]
         dispatch(g,prompt_positions!,(positions,s.posref,Int32(n)),n;name="prompt.positions")
-        dispatch(g,embedding_batch!,
-            (x,wt("embed_tokens.weight"),tokens,Int32(w),Int32(w*n)),w*n;name="prompt.embedding")
+        declare_embedding_batch!(g,x,wt("embed_tokens.weight"),tokens,w,n)
         for il in 0:Int(c.num_hidden_layers)-1
             p="layers.$il."
             dispatch(g,BR.rmsnorm_batch_kernel!,

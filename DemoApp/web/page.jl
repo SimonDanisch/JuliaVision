@@ -55,7 +55,7 @@ function scene_option(scene, title; source="")
                     Symbol("data-resources") => scene.resources)
 end
 
-function card(demo)
+function card(demo; docs_assistant=false)
     text = !isempty(demo.models)
     flux = demo.id == FLUX_EXAMPLE.id
     generate = text || flux ?
@@ -91,16 +91,20 @@ function card(demo)
         D.button("Clear points"; type="button", Symbol("data-clear-points") => "");
         class="controls prompt-controls", hidden=true, Symbol("data-points") => "") : nothing
     content = if text
-        D.div(D.label("Prompt", D.textarea("Why does the Moon look bigger near the horizon?";
+        D.div(D.label(docs_assistant ? "Makie question" : "Prompt",
+            D.textarea(docs_assistant ? "Which Makie backend should I use for a static vector graphic, and which displays interactive plots in a web browser?" :
+                "Why does the Moon look bigger near the horizon?";
             maxlength=512, rows=3, Symbol("data-text-prompt") => "")),
-            D.pre(; Symbol("data-text-output") => "", hidden=true); class="text-demo")
+            D.div(; Symbol("data-text-output") => "", hidden=true),
+            docs_assistant ? D.div(; Symbol("data-docs-sources") => "") : nothing; class="text-demo")
     else
         D.div(D.img(; src=demo.poster, alt="$(demo.title) preview"),
               D.canvas(; hidden=true, Symbol("aria-label") => "$(demo.title) output");
               class=camera ? "image hikari-image" : segmentation ? "image segmentation" : "image")
     end
     return D.article(
-        D.header(D.h2(demo.title), D.p(demo.detail; Symbol("data-detail") => "")),
+        D.header(docs_assistant ? nothing : D.h2(demo.title),
+                 D.p(demo.detail; Symbol("data-detail") => "")),
         demo.id == FLUX_EXAMPLE.id ? D.div(D.label("Image prompt",
             D.textarea("A red fox sitting in a snowy forest at sunrise, soft warm light, watercolor illustration";
                 maxlength=1024, rows=3, Symbol("data-text-prompt") => "")); class="text-demo") : nothing,
@@ -117,8 +121,10 @@ function card(demo)
         Symbol("data-resident-manifest") => get(demo, :resident_manifest, ""))
 end
 
-function page(demos, executor_file, features, compiler_checks)
-    return Bonito.App(; title="MantleToolbox · WebGPU demos") do session
+function page(demos, executor_file, features, compiler_checks; docs_index=nothing)
+    docs_assistant = docs_index !== nothing
+    title = docs_assistant ? "Ask the Makie docs" : "MantleToolbox on WebGPU"
+    return Bonito.App(; title=docs_assistant ? title : "MantleToolbox · WebGPU demos") do session
         script = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "player.js")))
         style = Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "style.css")))
         executor = Bonito.url(session, Bonito.Asset(executor_file))
@@ -126,17 +132,22 @@ function page(demos, executor_file, features, compiler_checks)
         tokenizer = any(d -> d.id in ("qwen", FLUX_EXAMPLE.id), demos) ?
             Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "qwen-tokenizer.js"))) : ""
         flux_module = flux ? Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "flux-demo.js"))) : ""
+        docs_search = docs_assistant ? Bonito.url(session, Bonito.Asset(joinpath(@__DIR__, "docs-search.js"))) : ""
+        docs_asset = docs_assistant ? Bonito.url(session, Bonito.Asset(docs_index)) : ""
         return D.main(
             D.link(; rel="stylesheet", href=style),
-            D.nav(D.a("MantleToolbox on GitHub"; href="https://github.com/SimonDanisch/MantleToolbox.jl")),
-            D.header(D.h1("MantleToolbox on WebGPU"),
-                     D.p("Run Julia’s models and path tracer on your device.")),
-            D.section(map(card, demos)...;
-                class="demos", Symbol("aria-label") => "MantleToolbox WebGPU examples"),
+            D.nav(docs_assistant ? D.a("Makie documentation"; href="https://docs.makie.org/stable/") :
+                D.a("MantleToolbox on GitHub"; href="https://github.com/SimonDanisch/MantleToolbox.jl")),
+            D.header(D.h1(title), D.p(docs_assistant ?
+                "Search the documentation and generate an answer on your device." :
+                "Run Julia’s models and path tracer on your device.")),
+            D.section((card(demo; docs_assistant) for demo in demos)...;
+                class=docs_assistant ? "demos docs-assistant" : "demos", Symbol("aria-label") => title),
             D.script(""; type="module", src=script);
             Symbol("data-executor") => executor, Symbol("data-features") => join(features, ' '),
             Symbol("data-compiler-checks") => JSON3.write(compiler_checks),
-            Symbol("data-tokenizer") => tokenizer, Symbol("data-flux-module") => flux_module)
+            Symbol("data-tokenizer") => tokenizer, Symbol("data-flux-module") => flux_module,
+            Symbol("data-docs-search") => docs_search, Symbol("data-docs-index") => docs_asset)
     end
 end
 
@@ -254,9 +265,9 @@ function capture_files(root, id, compiler_checks; text=false)
     return (; poster=preview, manifest, resources, features=unique!(features))
 end
 
-function export_page(output; selected=nothing)
+function export_page(output; selected=nothing, docs_index=nothing, model_catalog=TEXT_MODELS)
     root = abspath(output)
-    models = filter(model -> isfile(joinpath(root, model.id * ".json")), TEXT_MODELS)
+    models = filter(model -> isfile(joinpath(root, model.id * ".json")), model_catalog)
     flux = isfile(joinpath(root, FLUX_EXAMPLE.id * ".json"))
     catalog = flux ? (DEMO_CATALOG..., models..., FLUX_EXAMPLE) : (DEMO_CATALOG..., models...)
     selected === nothing && (selected = map(d -> d.id, catalog))
@@ -282,7 +293,9 @@ function export_page(output; selected=nothing)
                    for model in models if model.id in selected]
     if !isempty(text_models)
         text = first(text_models)
-        push!(demos, merge(text, (; id="qwen", title="Text generation", image_input=false,
+        title = docs_index === nothing ? "Text generation" : "Documentation assistant"
+        detail = docs_index === nothing ? text.detail : "Answers use passages from this documentation snapshot."
+        push!(demos, merge(text, (; id="qwen", title, detail, image_input=false,
             scenes=(), models=text_models)))
     end
     if FLUX_EXAMPLE.id in selected
@@ -308,7 +321,7 @@ function export_page(output; selected=nothing)
     digest = first(bytes2hex(open(sha256, executor_source)), 16)
     executor_file = joinpath(root, "mantle-executor-$digest.js")
     isfile(executor_file) || cp(executor_source, executor_file)
-    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features, compiler_checks);
+    Bonito.export_static(joinpath(root, "index.html"), page(demos, executor_file, features, compiler_checks; docs_index);
         asset_server=Bonito.AssetFolder(root, root))
     return root
 end
