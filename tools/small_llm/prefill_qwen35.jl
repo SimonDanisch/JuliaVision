@@ -173,9 +173,12 @@ function record_prefill(s::Session,n::Int; record=true,padded=false)
         batched=chunk_attention(m.device,n,nkv,nqh)
         portable_attention = webgpu && all(kv -> first(kv) isa Mantle.Buffer, values(s.kv))
         padded && !portable_attention && throw(ArgumentError("Padded prefill requires WebGPU and a floating-point KV cache"))
-        pm=batched || portable_attention ? nothing : Mantle.Transient.Buffer(g,Float32,(nqh*chunks,))
-        ps=batched || portable_attention ? nothing : Mantle.Transient.Buffer(g,Float32,(nqh*chunks,))
-        pa=batched || portable_attention ? nothing : Mantle.Transient.Buffer(g,Float32,(nqh*chunks*256,))
+        # Long cached prefixes still need the split attention path to spread
+        # each query's work across workgroups and share KV reads across heads.
+        split_attention = !batched && (!portable_attention || s.attention === :flash)
+        pm=split_attention ? Mantle.Transient.Buffer(g,Float32,(nqh*chunks,)) : nothing
+        ps=split_attention ? Mantle.Transient.Buffer(g,Float32,(nqh*chunks,)) : nothing
+        pa=split_attention ? Mantle.Transient.Buffer(g,Float32,(nqh*chunks*256,)) : nothing
         wt(name)=m.weights[name]
         dispatch(g,prompt_positions!,(positions,s.posref,Int32(n),count),n;name="prompt.positions")
         declare_embedding_batch!(g,x,wt("embed_tokens.weight"),tokens,w,n)
@@ -240,9 +243,19 @@ function record_prefill(s::Session,n::Int; record=true,padded=false)
                 elseif portable_attention
                     declare_prepare_chunk!(g,aq,qgate,qfull,wt(a*"q_norm.weight"),kc,vc,kproj,vproj,
                         wt(a*"k_norm.weight"),positions,nqh,nkv,theta,eps,n;name=a[1:end-1])
-                    dispatch(g,attention_portable_chunk!,
-                        (attn,aq,qgate,kc,vc,positions,Int32(nkv),Int32(nqh),Val(sg)),
-                        n*nqh*sg;group=sg,name=a*"attention")
+                    if split_attention
+                        for j in 0:n-1
+                            pos = column(positions,1,j)
+                            declare_attention!(g,s.attention,pm,ps,pa,column(aq,256nqh,j),kc,vc,pos,
+                                nkv,nqh,chunks;name=a*"attention.$j")
+                            declare_attention_combine!(g,s.attention,column(attn,256nqh,j),pm,ps,pa,
+                                column(qgate,256nqh,j),pos,chunks,nqh;name=a*"combine.$j")
+                        end
+                    else
+                        dispatch(g,attention_portable_chunk!,
+                            (attn,aq,qgate,kc,vc,positions,Int32(nkv),Int32(nqh),Val(sg)),
+                            n*nqh*sg;group=sg,name=a*"attention")
+                    end
                 else
                     for j in 0:n-1
                         pos=column(positions,1,j)

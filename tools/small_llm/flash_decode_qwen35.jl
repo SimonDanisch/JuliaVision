@@ -370,6 +370,11 @@ function attention_flash_combine!(out,pm,ps,pa,gate,position,splits::Int32)
     d=Int32(KI.get_local_id().x)-Int32(1)
     h=Int32(KI.get_group_id().x)-Int32(1)
     npos=Int32(position[1])+Int32(1)
+    i=h*Int32(256)+d+Int32(1)
+    if npos == Int32(0)
+        @inbounds out[i] = zero(eltype(out))
+        return nothing
+    end
     used=cld(npos,flash_span(npos,splits))
     base=h*splits
     m=-Inf32
@@ -382,7 +387,6 @@ function attention_flash_combine!(out,pm,ps,pa,gate,position,splits::Int32)
         l=muladd(f,@inbounds(ps[base+c+Int32(1)]),l)
         o=muladd(f,@inbounds(pa[(base+c)*Int32(256)+d+Int32(1)]),o)
     end
-    i=h*Int32(256)+d+Int32(1)
     @inbounds out[i]=eltype(out)((o/l)*Float32(gate[i]))
     nothing
 end

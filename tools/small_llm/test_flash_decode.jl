@@ -36,6 +36,11 @@ end
 function test_flash_decode(device;nkv=2,nqh=16)
     rng=MersenneTwister(7)
     @testset "flash-decoding attention" begin
+        # A padded browser prompt column has position -1 and must contribute no output.
+        empty_cache = fill(Float16(NaN), 256, nkv, 32)
+        q = ones(Float32,256nqh)
+        gate = ones(Float32,256nqh)
+        @test all(iszero, attention_device(device,:flash,q,empty_cache,empty_cache,gate,-1,nkv,nqh))
         for T in (Float32,Float16),(capacity,positions) in ((128,(0,31,32,100)),(4096,(4095,)),(65536,(65535,)))
             kc=T.(randn(rng,Float32,256,nkv,capacity));vc=T.(randn(rng,Float32,256,nkv,capacity))
             q=randn(rng,Float32,256nqh);gate=rand(rng,Float32,256nqh)
