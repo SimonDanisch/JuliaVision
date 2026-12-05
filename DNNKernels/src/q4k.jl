@@ -151,9 +151,12 @@ Block `b` (0-based) of row `row` (0-based) of the float matrix `W`.
 """
 @inline function q4k_block(W, row::Int32, b::Int32)
     k0 = b * Int32(QK_K)
-    fits = ntuple(Val(8)) do j
-        q4k_fit(ntuple(i -> Float32(@inbounds W[row + Int32(1), k0 + Int32((j - 1) * 32 + i)]), Val(32)))
+    # Fit and pack the same values. Reloading weights in the packing loop
+    # produced corrupt nibbles on RADV even when the fitted scales matched.
+    values = ntuple(Val(8)) do j
+        ntuple(i -> Float32(@inbounds W[row + Int32(1), k0 + Int32((j - 1) * 32 + i)]), Val(32))
     end
+    fits = map(q4k_fit, values)
     maxscale = 0f0
     maxmin = 0f0
     Base.Cartesian.@nexprs 8 j -> begin
@@ -186,11 +189,11 @@ Block `b` (0-based) of row `row` (0-based) of the float matrix `W`.
         g, h = (v - 1) ÷ 2, (v - 1) % 2
         ntuple(Val(4)) do w
             word = UInt32(0)
-            for byte in 0:3
-                i = k0 + Int32(64g + 16h + 4(w - 1) + byte + 1)
-                lo = q4k_nibble(Float32(@inbounds W[row + Int32(1), i]), d[2g + 1], dm[2g + 1])
-                hi = q4k_nibble(Float32(@inbounds W[row + Int32(1), i + Int32(32)]), d[2g + 2], dm[2g + 2])
-                word |= (lo | (hi << 4)) << (8byte)
+            Base.Cartesian.@nexprs 4 byte -> begin
+                i = 16h + 4(w - 1) + byte
+                lo = q4k_nibble(values[2g + 1][i], d[2g + 1], dm[2g + 1])
+                hi = q4k_nibble(values[2g + 2][i], d[2g + 2], dm[2g + 2])
+                word |= (lo | (hi << 4)) << (8 * (byte - 1))
             end
             VecElement(word)
         end

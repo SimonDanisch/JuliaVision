@@ -5068,7 +5068,25 @@ function gemm!(emitctx::EmitCtx, op::Op, out, A, B; bias = nothing, epi = identi
             end
             return out
         end
-        if N <= Q4K_GEMV_FALLBACK
+        # A wide browser prompt gets more reuse from the tiled GEMM than
+        # from rereading the packed weights for every eight prompt columns.
+        tiled_webgpu = prepared === nothing && N >= 32 && M.syncbackend(dev) isa M.WebGPUAPI &&
+                       M.staged_gemm_depth(caps) > 0 &&
+                       cld(Mm, M.SGEMM_BM) * cld(N, M.SGEMM_BN) >= M.SGEMM_MINTILES
+        if prepared === nothing && (tiled_webgpu || 3 <= N <= 16) &&
+           M.syncbackend(dev) isa M.WebGPUAPI &&
+           A isa Q4KMatrix && Mm >= 512 && isdefined(M, :webgpu_shader_source) &&
+           get(op.attrs, "half_prompt_accumulation", false) &&
+           caps.workgrouplimit >= 256 && caps.sharedbudget >= 2 * 32 * 65 * sizeof(Float16) &&
+           Mm % 64 == 0 && eltype(out) === Float32 && eltype(B) === Float32 &&
+           bias === nothing && epi === identity
+            tile_columns = N <= 16 ? 16 : 64
+            M.dispatch!(emitctx.g, q4_prompt_gemm_kernel!,
+                (out, A.q, B, Int32(Mm), Int32(N), Int32(K), Val(tile_columns)),
+                (Mm ÷ 64) * cld(N, tile_columns) * 256; group=256, name=op.id)
+            return out
+        end
+        if N <= Q4K_GEMV_FALLBACK && !tiled_webgpu
             p = prepared === nothing ? declare_q8!(emitctx.activations,B,B;name="$(op.id).q8act") : prepared
             (p.k,p.columns)==(K,N) || throw(DimensionMismatch("prepared GEMM activation"))
             xq,xds = p.q,p.scales

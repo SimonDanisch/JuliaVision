@@ -5,7 +5,10 @@ import Mantle
     dev = Mantle.Device()
     sub = Mantle.caps(dev).subgroup
     rng = MersenneTwister(3527)
-    for K in (16, 65, 128), N in (1, 3)
+    # The wide-subgroup path uses only exchanges within each 64-lane row,
+    # so a 64-lane device can also check that branch against the CPU.
+    widths = sub == 64 ? (64, 128) : (sub,)
+    for width in widths, K in (16, 65, 128), N in (1, 3)
         M = 17
         wh = randn(rng, Float32, K, M)
         xh = randn(rng, Float32, K, N)
@@ -14,7 +17,7 @@ import Mantle
         try
             g = Mantle.Graph(dev)
             Mantle.dispatch!(g, BonsaiRunner.dense_gemv_batch_kernel!,
-                (out, w, x, Int32(K), Int32(M), Int32(cld(M, 4)), Val(sub)),
+                (out, w, x, Int32(K), Int32(M), Int32(cld(M, 4)), Val(width)),
                 cld(M, 4) * N * 256; group = 256, name = "dense_subgroup_regression")
             Mantle.runonce!(g)
             @test Array(out) ≈ transpose(Float64.(wh)) * Float64.(xh) atol = 6e-6 rtol = 3e-6

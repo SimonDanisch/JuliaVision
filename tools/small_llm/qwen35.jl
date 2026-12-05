@@ -334,8 +334,13 @@ function Base.close(m::Model)
     foreach(Mantle.free!,m.owned); empty!(m.owned); empty!(m.weights);nothing
 end
 
+function gdn_lanes(device)
+    max_lanes = min(DK.GDN_LANES, Mantle.caps(device).workgrouplimit ÷ 128)
+    return max_lanes >= 4 ? 4 : max_lanes >= 2 ? 2 : 1
+end
+
 function session(m::Model;capacity=4096,debug_layers=false,logit_hook=nothing,profile=false,
-                 kv_type=Float32,attention=:split)
+                 kv_type=Float32,attention=:split,record=true)
     c=m.config; 0<capacity<=c.max_position_embeddings || throw(ArgumentError("invalid capacity"))
     kv_type in (Float32,Float16,Int8,Q4_0) || throw(ArgumentError("KV storage must be Float32, Float16, Int8 (q8_0) or Q4_0"))
     kv_type in (Int8,Q4_0) && attention!==:flash && throw(ArgumentError("a quantized KV cache needs flash attention"))
@@ -367,8 +372,7 @@ function session(m::Model;capacity=4096,debug_layers=false,logit_hook=nothing,pr
         pm=scratch(nqh*chunks);ps=scratch(nqh*chunks);pa=scratch(nqh*chunks*256)
         wt(name)=m.weights[name]
         eps=Float32(c.rms_norm_eps);theta=Float32(c.rope_parameters.rope_theta)
-        max_lanes = min(DK.GDN_LANES, Mantle.caps(m.device).workgrouplimit ÷ 128)
-        lanes = max_lanes >= 4 ? 4 : max_lanes >= 2 ? 2 : 1
+        lanes = gdn_lanes(m.device)
         declare_embedding!(g,x,wt("embed_tokens.weight"),token,w)
         for il in 0:Int(c.num_hidden_layers)-1
             p="layers.$il."
@@ -427,7 +431,8 @@ function session(m::Model;capacity=4096,debug_layers=false,logit_hook=nothing,pr
         BR.declare_argmax!(mg,best,logits;name="argmax")
         dispatch(mg,advance_decode!,(token,pos,predictions,best),1;group=1,name="advance_decode")
         # Keep this linear decode graph in one submission batch.
-        s.plan=Mantle.record!(Mantle.Plan(mg;budget=Inf,profile))
+        s.plan=Mantle.Plan(mg;budget=Inf,profile)
+        record && Mantle.record!(s.plan)
         s
     catch
         close(s);rethrow()
@@ -448,7 +453,8 @@ function declare_mlp!(g,m,branch,norm,gate,up,p;columns)
     mlp_down!(g,branch,wt(p*"mlp.down_proj.weight"),act,columns;name=p*"down")
 end
 mlp_down!(g::DK.SemanticGraph,branch,A::DK.KQuantMatrix,act,columns;name)=
-    DK.standardop!(g,"mm.default",(act,A);out=(Float32,(size(A,1),columns)),name)
+    DK.standardop!(g,"mm.default",(act,A);out=(Float32,(size(A,1),columns)),name,
+                   attrs=prompt_mm_attrs(g, columns))
 function mlp_down!(g,branch,A,act,columns;name)
     linear_batch!(g,branch,A,act,columns;name)
     Mantle.viewof(branch,(A.m,columns))

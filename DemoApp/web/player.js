@@ -738,22 +738,26 @@ async function runText(card, config, prompt, steps, loadStep, execute, signal) {
     const { tokenizer, ids } = prompt;
     const prefixTokens = config.prefix_tokens ?? 0;
     let position = prefixTokens;
-    const stepToken = async (token, readResult) => {
+    const stepTokens = async (plan, tokens, readResult) => {
         let bytes;
-        for (let index = config.start; index < config.last; index++) {
+        for (let index = plan.start; index < plan.last; index++) {
             signal.throwIfAborted();
             const step = steps[index];
             if (!readResult && step.name === "readBuffer") continue;
             let args = await loadStep(index);
-            if (index === config.start || index === config.position) {
+            if (index === plan.start || index === plan.position) {
                 const [[upload], ...rest] = args;
-                const data = new Uint8Array(4);
-                new DataView(data.buffer).setInt32(0, index === config.start ? token : position, true);
+                const values = index === plan.start ? tokens : [position];
+                const padded = index === plan.start && plan.padded;
+                const data = new Uint8Array(4 * (padded ? plan.tokens + 1 : values.length));
+                const view = new DataView(data.buffer);
+                values.forEach((value, i) => view.setInt32(4 * i, value, true));
+                if (padded) view.setInt32(4 * plan.tokens, values.length, true);
                 args = [[{ ...upload, data }], ...rest];
             }
             bytes = await execute(step, args) ?? bytes;
         }
-        position++;
+        position += tokens.length;
         if (bytes) return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getInt32(0, true);
     };
     output.textContent = "";
@@ -761,15 +765,21 @@ async function runText(card, config, prompt, steps, loadStep, execute, signal) {
     showDocumentationSources(card, []);
     showStatus(card, "Reading prompt…", true);
     let token;
-    for (let i = 0; i < ids.length; i++) {
-        token = await stepToken(ids[i], i === ids.length - 1);
+    for (let i = 0; i < ids.length;) {
+        const remaining = ids.length - i;
+        const covering = remaining > 16 ?
+            config.prefill?.findLast(plan => plan.padded && plan.tokens >= remaining) : undefined;
+        const plan = covering ?? config.prefill?.find(plan => plan.tokens <= remaining) ?? config;
+        const end = i + Math.min(plan.tokens ?? 1, remaining);
+        token = await stepTokens(plan, ids.slice(i, end), end === ids.length);
+        i = end;
         await yieldToPage();
     }
     const limit = Math.min(prefixTokens ? 256 : 128, config.context - prefixTokens - ids.length);
     showStatus(card, "Generating…", true);
     for (let count = 0; count < limit && token !== config.eos && !tokenizer.stop.has(token); count++) {
         output.textContent += decoder.decode(tokenizer.bytes(token), { stream: true });
-        if (count + 1 < limit) token = await stepToken(token, true);
+        if (count + 1 < limit) token = await stepTokens(config, [token], true);
         await yieldToPage();
     }
     renderTextAnswer(output, output.textContent + decoder.decode());
@@ -1043,7 +1053,7 @@ async function runDemo(card, stopSignal, {
         // and mask output cover the entire source image, even for wide uploads.
         const inputRect = masks ? (_, width, height) => [0, 0, width, height] : imageFit;
         const loadStep = loadSteps(capture.steps, signal, bitmap, repeatFrom,
-            cameraConfig?.motion?.last ?? cameraConfig?.last ?? textConfig?.last ??
+            cameraConfig?.motion?.last ?? cameraConfig?.last ?? textConfig?.prefill?.at(-1)?.last ?? textConfig?.last ??
                 (maskEnd || (fluxStart ? fluxEnd : repeatTo)), inputRect, compilerCheck ? heapIndex + 1 : 0);
         const settingUp = cameraConfig ? "Setting up scene…" : "Setting up model…";
         const downloading = kind => showStatus(card,
@@ -1065,7 +1075,7 @@ async function runDemo(card, stopSignal, {
             const submissions = submissionMethods.has(step.name);
             if (submissions) queued++;
             let operation;
-            if (submissions) {
+            if (submissions && webgpu.prepareGraph) {
                 let graph = preparedGraphs.get(args);
                 if (!graph) {
                     const description = step.name === "runGraph" ? args[0] : webgpu.submissionGraph(step.name, args);

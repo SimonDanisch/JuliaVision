@@ -439,9 +439,11 @@ function prepare_kv_chunk!(kc,vc,k,v,norm,positions,nk::Int32,theta::Float32,eps
     end
     KI.barrier()
     at=pos*nk*Int32(256)+h*Int32(256)+d+Int32(1)
-    @inbounds begin
-        kc[at]=eltype(kc)(sh[d+Int32(1)])
-        vc[at]=eltype(vc)(v[base+d+Int32(1)])
+    if pos >= 0
+        @inbounds begin
+            kc[at]=eltype(kc)(sh[d+Int32(1)])
+            vc[at]=eltype(vc)(v[base+d+Int32(1)])
+        end
     end
     nothing
 end
@@ -457,9 +459,59 @@ declare_prepare_kv_chunk!(g,kc,vc,k,v,norm,positions,nkv,theta,eps,n;name)=
 declare_prepare_kv_chunk!(g,kc::QuantizedKV,vc::QuantizedKV,k,v,norm,positions,nkv,theta,eps,n;name)=
     dispatch(g,prepare_kv_quant_chunk!,(kc.q,kc.scales,vc.q,vc.scales,k,v,norm,positions,Int32(nkv),theta,eps,rowformat(kc)),nkv*n*256;group=256,name)
 
+# One subgroup owns one query head and position. Its online softmax needs no
+# cross-workgroup intermediates and excludes the later keys in the prompt.
+function attention_portable_chunk!(out, q, gate, kc, vc, positions,
+                                   nkv::Int32, nqh::Int32, ::Val{SG}) where {SG}
+    lane = Int32(KI.get_sub_group_local_id() - 1)
+    group = Int32(KI.get_group_id().x - 1)
+    query, head = divrem(group, nqh)
+    kv_head = head ÷ (nqh ÷ nkv)
+    last = Int32(@inbounds positions[query + Int32(1)])
+    query_base = Int32(256) * group + lane + Int32(1)
+    Base.Cartesian.@nexprs 8 i -> begin
+        if i <= 256 ÷ SG
+            q_i = Float32(@inbounds q[query_base + Int32((i - 1) * SG)])
+            acc_i = 0f0
+        end
+    end
+    largest = -Inf32
+    denominator = 0f0
+    for pos in Int32(0):last
+        base = Int32(256) * (pos * nkv + kv_head) + lane + Int32(1)
+        dot = 0f0
+        Base.Cartesian.@nexprs 8 i -> begin
+            if i <= 256 ÷ SG
+                dot = muladd(q_i, Float32(@inbounds kc[base + Int32((i - 1) * SG)]), dot)
+            end
+        end
+        score = KI.sub_group_reduce(+, dot) * 0.0625f0
+        top = max(score, largest)
+        keep = exp(largest - top)
+        weight = exp(score - top)
+        denominator = muladd(keep, denominator, weight)
+        largest = top
+        Base.Cartesian.@nexprs 8 i -> begin
+            if i <= 256 ÷ SG
+                value = Float32(@inbounds vc[base + Int32((i - 1) * SG)])
+                acc_i = muladd(weight, value, keep * acc_i)
+            end
+        end
+    end
+    invsum = last < 0 ? 0f0 : inv(denominator)
+    Base.Cartesian.@nexprs 8 i -> begin
+        if i <= 256 ÷ SG
+            at = query_base + Int32((i - 1) * SG)
+            @inbounds out[at] = eltype(out)(acc_i * invsum * Float32(gate[at]))
+        end
+    end
+    return nothing
+end
+
 for (kernel,writes) in ((pack_prefill_q!,(1,)),(attention_prefill!,(1,12,13,14)),(attention_prefill_combine!,(1,)),(prepare_q_chunk!,(1,2)),(prepare_kv_chunk!,(1,2)))
     @eval DK.kernelresults(::typeof($kernel))=$writes
 end
+DK.kernelresults(::typeof(attention_portable_chunk!)) = (1,)
 
 """Whether the chunk-wide attention can run `n` columns: a device with the matrix
 kernels and a head grouping a tile divides."""

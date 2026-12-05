@@ -11,25 +11,28 @@ function smoke_qwen(url)
                 const prompt = card.querySelector('[data-text-prompt]');
                 const output = card.querySelector('[data-text-output]');
                 const toggle = card.querySelector('[data-toggle]');
+                const generate = card.querySelector('[data-generate]');
                 const status = card.querySelector('[role=status]');
                 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
                 const results = [];
                 for (const [question, answer] of [
                     ['What is 2 + 2? Answer with only the number.', '4'],
-                    ['What is the capital of France? Answer with only the name.', 'Paris']
+                    ['What is the capital of France? Answer with only the name.', 'Paris'],
+                    ['What is 2 + 2? Answer with only the number.', '4']
                 ]) {
                     prompt.value = question;
-                    toggle.click();
+                    (results.length ? generate : toggle).click();
                     const deadline = Date.now() + 240000;
-                    while (toggle.dataset.running === 'true' && Date.now() < deadline) await wait(100);
-                    if (status.textContent !== 'Complete')
+                    while ((status.textContent !== 'Complete' || generate.hidden || generate.disabled) &&
+                        toggle.dataset.running === 'true' && Date.now() < deadline) await wait(100);
+                    if (status.textContent !== 'Complete' || generate.hidden || generate.disabled)
                         throw new Error('Generation failed: ' + status.textContent);
                     if (output.textContent.trim().replace(/[.!]$/, '') !== answer)
                         throw new Error('Unexpected output: ' + output.textContent);
                     results.push(output.textContent);
                 }
                 prompt.value = 'Write a long story about sailing across the Pacific.';
-                toggle.click();
+                generate.click();
                 const deadline = Date.now() + 60000;
                 while (status.textContent !== 'Generating…' && toggle.dataset.running === 'true' &&
                     Date.now() < deadline) await wait(25);
@@ -41,7 +44,7 @@ function smoke_qwen(url)
                 return results;
             })()
         """
-        println("Qwen answered two prompts and stopped cleanly: ", ElectronCall.@js window js)
+        println("Qwen answered repeated prompts in one session and stopped cleanly: ", ElectronCall.@js window js)
     finally
         close(app)
     end

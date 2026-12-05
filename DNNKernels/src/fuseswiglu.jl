@@ -159,9 +159,10 @@ function fuseswiglumm(g::Graph)
         mm.aten == "mm.default" && reshapeof(g, mm.ins[1], sw.out) || continue
         wb = get(g.buffers, mm.ins[2], nothing)
         (wb === nothing || wb.kind !== :weight) && continue
+        attrs = copy(mm.attrs)
+        attrs["dtype"] = g.buffers[sw.out].dtype
         ops[findfirst(==(mm), ops)] =
-            Op(mm.id, "fused.swiglumm", [sw.ins[1], sw.ins[2], mm.ins[2]], mm.out,
-               Dict{String,Any}("dtype" => g.buffers[sw.out].dtype))
+            Op(mm.id, "fused.swiglumm", [sw.ins[1], sw.ins[2], mm.ins[2]], mm.out, attrs)
         push!(drop, sw.id)
     end
     isempty(drop) && return (g, 0)

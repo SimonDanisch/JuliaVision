@@ -25,14 +25,17 @@ declare_embedding_batch!(g, out, weight::DK.Q6KMatrix, tokens, width, n) =
     dispatch(g, embedding_batch_q6k!,
         (out, DK.kqarrays(weight)..., tokens, Int32(width), Int32(width*n)), width*n; name="prompt.embedding")
 
-function prompt_positions!(positions,start,n::Int32)
+function prompt_positions!(positions,start,n::Int32,count=n)
     i=Int32(KI.get_global_id().x)
-    i<=n && (@inbounds positions[i]=start[1]+i-Int32(1))
+    if i<=n
+        @inbounds positions[i] = i <= DK.prompt_length(count) ? start[1]+i-Int32(1) : Int32(-1)
+    end
     nothing
 end
 
-function advance_prompt!(token,position,predictions,best,n::Int32)
+function advance_prompt!(token,position,predictions,best,count)
     if KI.get_global_id().x==1
+        n = DK.prompt_length(count)
         @inbounds begin
             predictions[position[1]+n]=best[1]
             token[1]=best[1]
@@ -40,6 +43,15 @@ function advance_prompt!(token,position,predictions,best,n::Int32)
         end
     end
     nothing
+end
+
+function copy_prompt_tail!(out, input, width::Int32, count)
+    i = KI.get_global_id(Int32).x
+    if i <= width
+        column = DK.prompt_length(count) - Int32(1)
+        @inbounds out[i] = input[column * width + i]
+    end
+    return nothing
 end
 
 column(a,width,j)=Mantle.viewof(a,(width,);offset=j*width)
@@ -110,18 +122,33 @@ end
 
 # A standard product over the chunk's columns. The shared emitter selects the
 # kernel and its activation precision from the column count and capabilities.
-linear_batch!(g::DK.SemanticGraph,out,A::DK.KQuantMatrix,x,n;name)=linear!(g,out,A,x;name)
+function linear_batch!(g::DK.SemanticGraph, out, A::DK.KQuantMatrix, x, n; name)
+    DK.standardop!(g, "mm.default", (matrix(x), A); out=matrix(out), name,
+                   attrs=prompt_mm_attrs(g, n))
+end
 
-for (kernel,writes) in ((embedding_batch!,(1,)),(embedding_batch_q6k!,(1,)),(prompt_positions!,(1,)),(advance_prompt!,(1,2,3)))
+function prompt_mm_attrs(g, columns)
+    attrs = Dict{String,Any}()
+    # Qwen prompt projections can use f16 partial sums on WebGPU. The GEMM
+    # emitter keeps the ordinary precision for other callers.
+    if columns >= 3 && Mantle.syncbackend(g.dev) isa Mantle.WebGPUAPI
+        attrs["half_prompt_accumulation"] = true
+    end
+    return attrs
+end
+
+for (kernel,writes) in ((embedding_batch!,(1,)),(embedding_batch_q6k!,(1,)),(prompt_positions!,(1,)),
+        (advance_prompt!,(1,2,3)),(copy_prompt_tail!,(1,)))
     @eval DK.kernelresults(::typeof($kernel))=$writes
 end
 
-function record_prefill(s::Session,n::Int)
+function record_prefill(s::Session,n::Int; record=true,padded=false)
     m=s.model;c=m.config
-    tokens=Mantle.Buffer(m.device,zeros(Int32,n))
+    tokens=Mantle.Buffer(m.device,zeros(Int32,n+padded))
     positions=nothing;plan=nothing
     try
         positions=Mantle.Buffer(m.device,zeros(Int32,n))
+        count = padded ? Mantle.viewof(tokens, (1,); offset=n) : Int32(n)
         g=DK.SemanticGraph(m.device;name="qwen35_prefill_$n")
         DK.semanticweights!(g,neuralweights(m))
         scratch(rows)=Mantle.Transient.Buffer(g,Float32,(Int(rows),n))
@@ -131,21 +158,26 @@ function record_prefill(s::Session,n::Int)
         nqh=Int(c.num_attention_heads);nkv=Int(c.num_key_value_heads)
         chunks=attention_slots(s.attention,s.capacity);eps=Float32(c.rms_norm_eps)
         theta=Float32(c.rope_parameters.rope_theta);sg=Mantle.caps(m.device).subgroup
+        lanes = gdn_lanes(m.device)
+        webgpu = Mantle.syncbackend(m.device) isa Mantle.WebGPUAPI && sg in (32, 64, 128)
+        exact_gdn = exactchunk(n) && !webgpu
         x=scratch(w);norm=scratch(w);branch=scratch(w)
         gate=scratch(f);up=scratch(f)
         qkv=scratch(channels);z=scratch(vd);conv=scratch(channels)
-        rq=exactchunk(n) ? scratch(vd) : nothing;rk=exactchunk(n) ? scratch(vd) : nothing;alpha=scratch(nh);beta=scratch(nh);gdn=scratch(vd)
+        rq=exact_gdn ? scratch(vd) : nothing;rk=exact_gdn ? scratch(vd) : nothing;alpha=scratch(nh);beta=scratch(nh);gdn=scratch(vd)
         qfull=scratch(512nqh);kproj=scratch(256nkv);vproj=scratch(256nkv)
         aq=scratch(256nqh);qgate=scratch(256nqh);attn=scratch(256nqh)
         # A chunk wider than the bit-exact products attends over the cache once;
         # narrower ones run the decode attention token by token, with one
         # query's split scratch at a time.
         batched=chunk_attention(m.device,n,nkv,nqh)
-        pm=batched ? nothing : Mantle.Transient.Buffer(g,Float32,(nqh*chunks,))
-        ps=batched ? nothing : Mantle.Transient.Buffer(g,Float32,(nqh*chunks,))
-        pa=batched ? nothing : Mantle.Transient.Buffer(g,Float32,(nqh*chunks*256,))
+        portable_attention = webgpu && all(kv -> first(kv) isa Mantle.Buffer, values(s.kv))
+        padded && !portable_attention && throw(ArgumentError("Padded prefill requires WebGPU and a floating-point KV cache"))
+        pm=batched || portable_attention ? nothing : Mantle.Transient.Buffer(g,Float32,(nqh*chunks,))
+        ps=batched || portable_attention ? nothing : Mantle.Transient.Buffer(g,Float32,(nqh*chunks,))
+        pa=batched || portable_attention ? nothing : Mantle.Transient.Buffer(g,Float32,(nqh*chunks*256,))
         wt(name)=m.weights[name]
-        dispatch(g,prompt_positions!,(positions,s.posref,Int32(n)),n;name="prompt.positions")
+        dispatch(g,prompt_positions!,(positions,s.posref,Int32(n),count),n;name="prompt.positions")
         declare_embedding_batch!(g,x,wt("embed_tokens.weight"),tokens,w,n)
         for il in 0:Int(c.num_hidden_layers)-1
             p="layers.$il."
@@ -159,8 +191,8 @@ function record_prefill(s::Session,n::Int)
                 linear_batch!(g,beta,wt(a*"in_proj_b.weight"),norm,n;name=a*"beta")
                 hist,state=s.recurrent[il]
                 dispatch(g,BR.depthwise_conv4_batch_kernel!,
-                    (conv,hist,qkv,wt(a*"conv1d.weight"),Int32(channels),Int32(n)),channels;name=a*"conv")
-                if exactchunk(n)
+                    (conv,hist,qkv,wt(a*"conv1d.weight"),Int32(channels),count),channels;name=a*"conv")
+                if exact_gdn
                     for j in 0:n-1
                         dispatch(g,repeat_qk!,
                             (column(rq,vd,j),column(rk,vd,j),column(conv,channels,j),Int32(nh),Int32(nkh)),
@@ -169,14 +201,28 @@ function record_prefill(s::Session,n::Int)
                         dispatch(g,DK.gated_delta_net_kernel!,
                             (column(gdn,vd,j),state,column(rq,vd,j),column(rk,vd,j),v,
                              column(alpha,nh,j),column(beta,nh,j),wt(a*"dt_bias"),wt(a*"A_log"),
-                             column(z,vd,j),wt(a*"norm.weight"),eps,Int32(nh),Int32(nh),Val(DK.GDN_LANES)),
-                            nh*128*DK.GDN_LANES;group=128*DK.GDN_LANES,name=a*"gdn.$j")
+                             column(z,vd,j),wt(a*"norm.weight"),eps,Int32(nh),Int32(nh),Val(lanes)),
+                            nh*128*lanes;group=128*lanes,name=a*"gdn.$j")
                     end
+                elseif webgpu
+                    columns, tile_lanes = 32, 4
+                    raw = scratch(vd)
+                    dispatch(g,DK.gated_delta_net_prepare_chunk!,
+                        (conv,alpha,beta,wt(a*"dt_bias"),wt(a*"A_log"),eps,Int32(nh),Int32(nkh),Val(sg),
+                         padded ? count : nothing),
+                        nh*n*sg;group=sg,name=a*"gdn_prepare")
+                    dispatch(g,DK.gated_delta_net_chunk_kernel!,
+                        (raw,state,conv,alpha,beta,wt(a*"dt_bias"),wt(a*"A_log"),z,wt(a*"norm.weight"),
+                         eps,Int32(nh),Int32(nkh),count,Val(tile_lanes),Val(false),Val(columns),Val(true)),
+                        nh*128*tile_lanes;group=columns*tile_lanes,name=a*"gdn")
+                    dispatch(g,DK.gated_delta_net_output_kernel!,
+                        (gdn,raw,z,wt(a*"norm.weight"),eps,Val(sg),Int32(nh),padded ? count : nothing),
+                        nh*n*sg;group=sg,name=a*"gdn_norm")
                 else
                     dispatch(g,DK.gated_delta_net_chunk_kernel!,
                         (gdn,state,conv,alpha,beta,wt(a*"dt_bias"),wt(a*"A_log"),z,wt(a*"norm.weight"),
-                         eps,Int32(nh),Int32(nkh),Int32(n),Val(DK.GDN_LANES),Val(false)),
-                        nh*128*DK.GDN_LANES;group=128*DK.GDN_LANES,name=a*"gdn")
+                         eps,Int32(nh),Int32(nkh),Int32(n),Val(lanes),Val(false)),
+                        nh*128*lanes;group=128*lanes,name=a*"gdn")
                 end
                 linear_batch!(g,branch,wt(a*"out_proj.weight"),gdn,n;name=a*"out")
             else
@@ -191,6 +237,12 @@ function record_prefill(s::Session,n::Int)
                     declare_prepare_chunk!(g,aq,qgate,qfull,wt(a*"q_norm.weight"),kc,vc,kproj,vproj,wt(a*"k_norm.weight"),
                         positions,nqh,nkv,theta,eps,n;name=a[1:end-1])
                     declare_prefill_attention!(g,attn,aq,qgate,kc,vc,s.posref,nkv,nqh,n;name=a*"attention")
+                elseif portable_attention
+                    declare_prepare_chunk!(g,aq,qgate,qfull,wt(a*"q_norm.weight"),kc,vc,kproj,vproj,
+                        wt(a*"k_norm.weight"),positions,nqh,nkv,theta,eps,n;name=a[1:end-1])
+                    dispatch(g,attention_portable_chunk!,
+                        (attn,aq,qgate,kc,vc,positions,Int32(nkv),Int32(nqh),Val(sg)),
+                        n*nqh*sg;group=sg,name=a*"attention")
                 else
                     for j in 0:n-1
                         pos=column(positions,1,j)
@@ -213,22 +265,34 @@ function record_prefill(s::Session,n::Int)
             mlp=declare_mlp!(g,m,branch,norm,gate,up,p;columns=n)
             DK.standardop!(g,"add.Tensor",(x,mlp);out=x,name=p*"residual")
             if !isempty(s.layer_outputs)
-                dispatch(g,BR.copy_kernel!,
-                    (s.layer_outputs[il+1],column(x,w,n-1),Int32(w)),w;name=p*"debug_copy")
+                if padded
+                    dispatch(g,copy_prompt_tail!,(s.layer_outputs[il+1],x,Int32(w),count),w;name=p*"debug_copy")
+                else
+                    dispatch(g,BR.copy_kernel!,
+                        (s.layer_outputs[il+1],column(x,w,n-1),Int32(w)),w;name=p*"debug_copy")
+                end
             end
         end
         lastnorm=Mantle.Transient.Buffer(g,Float32,(w,))
+        last = if padded
+            tail = Mantle.Transient.Buffer(g, Float32, (w,))
+            dispatch(g,copy_prompt_tail!,(tail,x,Int32(w),count),w;name="prompt.tail")
+            tail
+        else
+            column(x,w,n-1)
+        end
         dispatch(g,BR.rmsnorm_batch_kernel!,
-            (lastnorm,column(x,w,n-1),wt("norm.weight"),Int32(w),eps),256;name="final_norm")
+            (lastnorm,last,wt("norm.weight"),Int32(w),eps),256;name="final_norm")
         linear!(g,s.logits,wt("lm_head"),lastnorm;name="lm_head")
         mg=DK.emitsemantic!(g).mantle
         s.logit_hook===nothing || s.logit_hook(mg,s.logits)
         BR.declare_argmax!(mg,s.best,s.logits;name="argmax")
-        dispatch(mg,advance_prompt!,(s.token,s.posref,s.predictions,s.best,Int32(n)),1;group=1,name="advance_prompt")
+        dispatch(mg,advance_prompt!,(s.token,s.posref,s.predictions,s.best,count),1;group=1,name="advance_prompt")
         # The default submission budget: a wide chunk deep in a long context runs
         # for seconds, and one submission that long is cancelled by the driver
         # (RADV: "guilty of a hard recovery"), losing the device.
-        plan=Mantle.record!(Mantle.Plan(mg))
+        plan=Mantle.Plan(mg)
+        record && Mantle.record!(plan)
         (;tokens,positions,plan)
     catch
         plan===nothing || Mantle.free!(plan)

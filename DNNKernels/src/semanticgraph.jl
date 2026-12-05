@@ -195,6 +195,7 @@ end
 # This package's own device kernels as opaque semantic operations.
 for (kernel,writes) in ((q8act_kernel!,(1,2)),(mapped_q8_kernel!,(1,2,3)),(mapped_q8_parallel!,(1,2,3)),
         (swiglu_kernel!,(1,)),(depthwise_conv4_kernel!,(1,2)),(gated_delta_net_kernel!,(1,2)),(gated_delta_net_chunk_kernel!,(1,2)),
+        (gated_delta_net_prepare_chunk!,(1,2,3)),(gated_delta_net_output_kernel!,(1,)),
         (hadamard1024_kernel!,(1,)),(ptq1_coopmat_kernel!,(1,)),(ptq1_mul_mm_kernel!,(1,)),
         (ptq1_getrows_kernel!,(1,)))
     @eval kernelresults(::typeof($kernel))=$writes

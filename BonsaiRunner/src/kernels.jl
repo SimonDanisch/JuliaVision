@@ -326,10 +326,8 @@ function dense_gemv_batch_kernel!(out, weight, x,
                                                     K::Int32, M::Int32,
                                                     rowgroups::Int32,
                                                     ::Val{SUBGROUP}) where {SUBGROUP}
-    partial = KI.localmemory(Float32, Val((DENSE_ROWS_PER_WG * (64 ÷ SUBGROUP),)))
     t = Int32(KI.get_local_id().x - 1)
     lane = t & Int32(63)
-    sublane = t % Int32(SUBGROUP)
     rowin = t >> 6
     wg = Int32(KI.get_group_id().x - 1)
     rg = wg % rowgroups
@@ -346,13 +344,25 @@ function dense_gemv_batch_kernel!(out, weight, x,
             k += Int32(64)
         end
     end
-    reduced = DNNKernels.KI.sub_group_reduce(+, acc)
-    if SUBGROUP == 64
+    if SUBGROUP >= 64
+        reduced = if SUBGROUP == 64
+            KI.sub_group_reduce(+, acc)
+        else
+            # A wide subgroup contains multiple rows. Each row's first lane
+            # consumes only the sum of its own 64 lanes.
+            for step in (32, 16, 8, 4, 2, 1)
+                acc += KI.shfl_down(acc, Int32(step))
+            end
+            acc
+        end
         lane == Int32(0) && row < M &&
             (@inbounds out[col * M + row + Int32(1)] = eltype(out)(reduced))
     else
+        partial = KI.localmemory(Float32, Val((DENSE_ROWS_PER_WG * (64 ÷ SUBGROUP),)))
         nsub = Int32(64 ÷ SUBGROUP)
         subinrow = lane ÷ Int32(SUBGROUP)
+        sublane = t % Int32(SUBGROUP)
+        reduced = KI.sub_group_reduce(+, acc)
         sublane == Int32(0) &&
             (partial[rowin * nsub + subinrow + Int32(1)] = reduced)
         KI.barrier()
@@ -524,7 +534,7 @@ end
 # drifted an ulp from sequential decode there.
 function depthwise_conv4_batch_kernel!(out, state, x,
                                                          weight, channels::Int32,
-                                                         ntokens::Int32)
+                                                         count)
     c = Int32(KI.get_global_id().x - 1)
     if c < channels
         si = c * Int32(3) + Int32(1)
@@ -533,7 +543,7 @@ function depthwise_conv4_batch_kernel!(out, state, x,
             x0 = Float32(state[si])
             x1 = Float32(state[si + Int32(1)])
             x2 = Float32(state[si + Int32(2)])
-            for token in Int32(0):(ntokens - Int32(1))
+            for token in Int32(0):(DNNKernels.prompt_length(count) - Int32(1))
                 x3 = Float32(x[token * channels + c + Int32(1)])
                 y = muladd(_weightf32(weight[wi]), x0,
                     muladd(_weightf32(weight[wi + Int32(1)]), x1,

@@ -67,6 +67,17 @@ end
     @test count(Qd .!= Q) <= length(Q) ÷ 10
     @test relerr(deqd, Float32.(W)) < 0.09
 
+    @testset "Float32 weight packing" begin
+        W32 = Float32.(W)
+        A32 = DKA.quantizeq4k(backend, dev(W32))
+        try
+            packed = vec(Array(Mantle.storage(A32.q)))
+            @test relerr(DKA.q4k_dequantize(packed, rows, K), W32) < 0.09
+        finally
+            Mantle.free!(A32.q)
+        end
+    end
+
     @testset "product of $n columns, $R rows a group" for n in (1, 3, 8), R in (1, 2)
         X = Float16.(randn(rng, Float32, K, n))
         out = KernelAbstractions.allocate(backend, Float32, rows, n)

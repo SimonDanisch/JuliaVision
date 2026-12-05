@@ -51,6 +51,35 @@ function run(device)
                 @test maximum(abs.(got .- want)) <= 1f-5 * maximum(abs.(want))
                 @test maximum(abs.(Array(chunkstate) .- Array(tokenstate))) <= 1f-6 * maximum(abs.(Array(tokenstate)))
                 @test maximum(abs.(Array(chunkstate) .- state0)) > 1f-2
+                sg = Mantle.caps(device).subgroup
+                if (nh, nkh, n, tiled) == (32, 16, 17, false) && sg in (32, 64, 128)
+                    padded = n + 3
+                    pc = up(hcat(conv, randn(rng, Float32, channels, padded-n)))
+                    pa = up(hcat(alpha, randn(rng, Float32, nh, padded-n)))
+                    pb = up(hcat(beta, randn(rng, Float32, nh, padded-n)))
+                    pz = up(hcat(z, randn(rng, Float32, vd, padded-n)))
+                    count = up(Int32[n])
+                    state = up(state0)
+                    raw = up(fill(NaN32, vd, padded))
+                    out = up(fill(NaN32, vd, padded))
+                    prepared = Mantle.Graph(device)
+                    Mantle.dispatch!(prepared, DK.gated_delta_net_prepare_chunk!,
+                        (pc, pa, pb, bdt, ba, 1f-6, Int32(nh), Int32(nkh), Val(sg), count),
+                        nh*padded*sg; group=sg)
+                    Mantle.dispatch!(prepared, DK.gated_delta_net_chunk_kernel!,
+                        (raw, state, pc, pa, pb, bdt, ba, pz, bnw, 1f-6,
+                         Int32(nh), Int32(nkh), count, Val(4), Val(false), Val(32), Val(true)),
+                        nh*128*4; group=128)
+                    Mantle.dispatch!(prepared, DK.gated_delta_net_output_kernel!,
+                        (out, raw, pz, bnw, 1f-6, Val(sg), Int32(nh), count),
+                        nh*padded*sg; group=sg)
+                    Mantle.runonce!(prepared)
+                    result = Array(out)
+                    @test maximum(abs.(result[:,1:n] .- want)) <= 1f-5 * maximum(abs.(want))
+                    @test all(iszero, result[:,n+1:end])
+                    @test maximum(abs.(Array(state) .- Array(tokenstate))) <=
+                        1f-6 * maximum(abs.(Array(tokenstate)))
+                end
             finally
                 plan === nothing || Mantle.free!(plan)
                 foreach(Mantle.free!, reverse(owned))

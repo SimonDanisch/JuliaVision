@@ -70,6 +70,17 @@ const GDN_LANES = 4
 @inline _gdn_runs(x4, base::Int32, ::Val{R}, ::Val{L}) where {R,L} =
     ntuple(j -> @inbounds(x4[base + Int32(L * (j - 1)) + Int32(1)]), Val(R))
 
+# WebGPU needs static indices for the register tuple. Expand the maximum
+# number of runs and let specialization discard the unused stores.
+@inline function _gdn_write_runs!(x4, base::Int32, values::NTuple{R}, ::Val{L}) where {R,L}
+    Base.Cartesian.@nexprs 32 j -> begin
+        if j <= R
+            @inbounds x4[base + Int32(L * (j - 1)) + Int32(1)] = values[j]
+        end
+    end
+    return nothing
+end
+
 @inline _gdn_scale4(a, s::Float32) =
     (VecElement(a[1].value * s), VecElement(a[2].value * s),
      VecElement(a[3].value * s), VecElement(a[4].value * s))
@@ -140,6 +151,9 @@ function gated_delta_net_kernel!(out, state,
     return nothing
 end
 
+@inline prompt_length(count::Int32) = count
+@inline prompt_length(count) = Int32(@inbounds count[1])
+
 """
     gated_delta_net_chunk_kernel!(out, state, conv, alpha, beta, dt_bias, a, z, norm_weight,
                                   eps, nheads, nkeyheads, n, Val(L), Val(TILED))
@@ -156,16 +170,19 @@ in the native one. `alpha`, `beta`, `z` and `out` hold one column per token.
 """
 function gated_delta_net_chunk_kernel!(out, state, conv, alpha, beta,
         dt_bias, a, z, norm_weight,
-        eps::Float32, nheads::Int32, nkeyheads::Int32, n::Int32, ::Val{L}, ::Val{TILED}) where {L,TILED}
+        eps::Float32, nheads::Int32, nkeyheads::Int32, count, ::Val{L}, ::Val{TILED},
+        ::Val{COLUMNS}=Val(128), ::Val{PREPARED}=Val(false)) where {L,TILED,COLUMNS,PREPARED}
     V4 = NTuple{4,VecElement{Float32}}
     runs = Val(32 ÷ L)
     sh = KI.localmemory(Float32, Val((128,)))
     sg = Int32(KI.get_sub_group_size())
     lane = Int32(KI.get_sub_group_local_id() - 1)
     slot = Int32(KI.get_sub_group_id() - 1) * sg + lane
-    col = slot ÷ Int32(L)
+    group = Int32(KI.get_group_id().x - 1)
+    tiles = Int32(128 ÷ COLUMNS)
+    col = group % tiles * Int32(COLUMNS) + slot ÷ Int32(L)
     l = slot % Int32(L)
-    head = Int32(KI.get_group_id().x - 1)
+    head = group ÷ tiles
     keyhead = TILED ? head % nkeyheads : head ÷ (nheads ÷ nkeyheads)
     channels = Int32(256) * nkeyheads + Int32(128) * nheads
     c4 = reinterpret(V4, conv)
@@ -176,18 +193,23 @@ function gated_delta_net_chunk_kernel!(out, state, conv, alpha, beta,
     @inbounds dtb = Float32(dt_bias[head + Int32(1)])
     @inbounds ah = Float32(a[head + Int32(1)])
     @inbounds nw = Float32(norm_weight[col + Int32(1)])
-    for j in Int32(0):(n - Int32(1))
+    for j in Int32(0):(prompt_length(count) - Int32(1))
         c0 = j * (channels ÷ Int32(4))
         q4 = _gdn_runs(c4, c0 + keyhead * Int32(32) + l, runs, Val(L))
         k4 = _gdn_runs(c4, c0 + nkeyheads * Int32(32) + keyhead * Int32(32) + l, runs, Val(L))
-        qscale = inv(sqrt(_gdn_lanesum(sum(map(_gdn_sum2, q4)), lane, Val(L)) + eps))
-        kscale = inv(sqrt(_gdn_lanesum(sum(map(_gdn_sum2, k4)), lane, Val(L)) + eps))
-        qn = map(x -> _gdn_scale4(x, qscale), q4)
-        kn = map(x -> _gdn_scale4(x, kscale), k4)
         @inbounds begin
-            raw_alpha = Float32(alpha[j * nheads + head + Int32(1)]) + dtb
-            decay = exp(_softplus_f32(raw_alpha) * ah)
-            b = _sigmoid_f32(Float32(beta[j * nheads + head + Int32(1)]))
+            gate = j * nheads + head + Int32(1)
+            raw_alpha = Float32(alpha[gate])
+            raw_beta = Float32(beta[gate])
+        end
+        qn, kn, decay, b = if PREPARED
+            (q4, k4, raw_alpha, raw_beta)
+        else
+            qscale = inv(sqrt(_gdn_lanesum(sum(map(_gdn_sum2, q4)), lane, Val(L)) + eps))
+            kscale = inv(sqrt(_gdn_lanesum(sum(map(_gdn_sum2, k4)), lane, Val(L)) + eps))
+            (map(x -> _gdn_scale4(x, qscale), q4),
+             map(x -> _gdn_scale4(x, kscale), k4),
+             exp(_softplus_f32(raw_alpha + dtb) * ah), _sigmoid_f32(raw_beta))
         end
         sk = decay * _gdn_lanesum(sum(map(_gdn_dot4, s, kn)), lane, Val(L))
         vi = j * channels + Int32(256) * nkeyheads + voff + col + Int32(1)
@@ -195,27 +217,91 @@ function gated_delta_net_chunk_kernel!(out, state, conv, alpha, beta,
         s = map((x, kv) -> _gdn_update4(x, decay, kv, delta), s, kn)
         y = _gdn_lanesum(sum(map(_gdn_dot4, s, qn)), lane, Val(L)) *
             0.08838834764831845f0 # inv(sqrt(128))
-        l == Int32(0) && (@inbounds sh[col + Int32(1)] = y)
-        KI.barrier()
-        ss = 0f0
-        @inbounds for i in Int32(0):Int32(128 ÷ L - 1)
-            yi = sh[l + Int32(L) * i + Int32(1)]
-            ss = muladd(yi, yi, ss)
+        o = j * Int32(128) * nheads + voff + col + Int32(1)
+        if COLUMNS == 128
+            l == Int32(0) && (@inbounds sh[col + Int32(1)] = y)
+            KI.barrier()
+            ss = 0f0
+            @inbounds for i in Int32(0):Int32(128 ÷ L - 1)
+                yi = sh[l + Int32(L) * i + Int32(1)]
+                ss = muladd(yi, yi, ss)
+            end
+            invrms = inv(sqrt(_gdn_lanesum(ss, lane, Val(L)) / 128f0 + eps))
+            if l == Int32(0)
+                @inbounds out[o] = eltype(out)(y * invrms * nw * _silu_f32(Float32(z[o])))
+            end
+            # The next token rewrites `sh`.
+            KI.barrier()
+        elseif l == Int32(0)
+            @inbounds out[o] = eltype(out)(y)
         end
-        invrms = inv(sqrt(_gdn_lanesum(ss, lane, Val(L)) / 128f0 + eps))
-        if l == Int32(0)
-            @inbounds begin
-                o = j * Int32(128) * nheads + voff + col + Int32(1)
-                gated = y * invrms * nw
-                gated *= _silu_f32(Float32(z[o]))
-                out[o] = eltype(out)(gated)
+    end
+    _gdn_write_runs!(s4, sbase, s, Val(L))
+    return nothing
+end
+
+# Q and K are shared by every state column and often by several value heads.
+# Normalize them once per key head and token before the sequential recurrence.
+function gated_delta_net_prepare_chunk!(conv, alpha, beta, dt_bias, a, eps::Float32,
+                                        nheads::Int32, nkeyheads::Int32, ::Val{SG}, count=nothing) where {SG}
+    lane = Int32(KI.get_sub_group_local_id() - 1)
+    token, head = divrem(KI.get_group_id(Int32).x - Int32(1), nheads)
+    count === nothing || token < prompt_length(count) || return nothing
+    if lane == 0
+        i = token * nheads + head + Int32(1)
+        @inbounds begin
+            alpha[i] = exp(_softplus_f32(Float32(alpha[i]) + Float32(dt_bias[head + Int32(1)])) *
+                           Float32(a[head + Int32(1)]))
+            beta[i] = _sigmoid_f32(Float32(beta[i]))
+        end
+    end
+    if head < nkeyheads
+        channels = Int32(256) * nkeyheads + Int32(128) * nheads
+        q_base = token * channels + head * Int32(128) + lane + Int32(1)
+        k_base = q_base + Int32(128) * nkeyheads
+        q = ntuple(Val(128 ÷ SG)) do i
+            @inbounds Float32(conv[q_base + Int32((i - 1) * SG)])
+        end
+        k = ntuple(Val(128 ÷ SG)) do i
+            @inbounds Float32(conv[k_base + Int32((i - 1) * SG)])
+        end
+        qs = inv(sqrt(KI.sub_group_reduce(+, sum(map(abs2, q))) + eps))
+        ks = inv(sqrt(KI.sub_group_reduce(+, sum(map(abs2, k))) + eps))
+        Base.Cartesian.@nexprs 4 i -> begin
+            if i <= 128 ÷ SG
+                offset = Int32((i - 1) * SG)
+                @inbounds conv[q_base + offset] = q[i] * qs
+                @inbounds conv[k_base + offset] = k[i] * ks
             end
         end
-        # The next token rewrites `sh`.
-        KI.barrier()
     end
-    @inbounds for j in 1:(32 ÷ L)
-        s4[sbase + Int32(L * (j - 1)) + Int32(1)] = s[j]
+    return nothing
+end
+
+# One subgroup normalizes one (head, token) after the independent state
+# column tiles have finished the recurrence.
+function gated_delta_net_output_kernel!(out, raw, z, norm_weight, eps::Float32, ::Val{SG},
+                                       nheads::Int32=Int32(1), count=nothing) where {SG}
+    lane = Int32(KI.get_sub_group_local_id() - 1)
+    group = KI.get_group_id(Int32).x - Int32(1)
+    base = group * Int32(128)
+    if count !== nothing && group ÷ nheads >= prompt_length(count)
+        for i in Int32(0):Int32(128 ÷ SG - 1)
+            @inbounds out[base + lane + i * Int32(SG) + Int32(1)] = zero(eltype(out))
+        end
+        return nothing
+    end
+    values = ntuple(Val(128 ÷ SG)) do i
+        @inbounds Float32(raw[base + lane + Int32((i - 1) * SG + 1)])
+    end
+    ss = KI.sub_group_reduce(+, sum(map(abs2, values)))
+    invrms = inv(sqrt(ss / 128f0 + eps))
+    Base.Cartesian.@nexprs 4 i -> begin
+        if i <= 128 ÷ SG
+            col = lane + Int32((i - 1) * SG + 1)
+            @inbounds out[base + col] = eltype(out)(
+                values[i] * invrms * Float32(norm_weight[col]) * _silu_f32(Float32(z[base + col])))
+        end
     end
     return nothing
 end

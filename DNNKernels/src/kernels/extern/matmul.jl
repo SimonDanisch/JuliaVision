@@ -38,6 +38,73 @@ end
     end
 end
 
+@inline function q4_prompt_weight(weight, row, k, blocks)
+    block, inner = divrem(k, Int32(QK_K))
+    band, lane = divrem(inner, Int32(32))
+    base = (row * blocks + block) * Int32(Q4K_VECS)
+    header = @inbounds weight[base + Int32(1)]
+    scale, offset = q4k_scalemin(header, band)
+    byte = (band ÷ Int32(2)) * Int32(32) + lane
+    vec = @inbounds weight[base + Int32(2) + byte ÷ Int32(16)]
+    slot = (byte % Int32(16)) ÷ Int32(4)
+    word = ifelse(slot < 2, ifelse(slot == 0, vec[1].value, vec[2].value),
+                  ifelse(slot == 2, vec[3].value, vec[4].value))
+    shift = Int32(8) * (byte % Int32(4)) + Int32(4) * (band % Int32(2))
+    value = (word >> shift) & 0x0f
+    d, dmin = q4k_half(header[1].value, 0), q4k_half(header[1].value, 1)
+    return Float32(Float16(d * Float32(scale) * Float32(value) - dmin * Float32(offset)))
+end
+
+# A 64-row output tile with four rows per lane. The Julia body provides
+# the dispatch ABI and an FP32 reference. WebGPU dequantizes into shared memory.
+function q4_prompt_gemm_kernel!(out, weight, input, rows, columns, width, ::Val{BN}) where {BN}
+    lane = KI.get_local_id(Int32).x - Int32(1)
+    group = KI.get_group_id(Int32).x - Int32(1)
+    tiles = rows ÷ Int32(64)
+    firstrow = (group % tiles) * Int32(64) + (lane % Int32(16)) * Int32(4)
+    colstride = Int32(BN ÷ 16)
+    firstcol = (group ÷ tiles) * Int32(BN) + (lane ÷ Int32(16)) * colstride
+    @inbounds for dc in Int32(0):(colstride - Int32(1))
+        column = firstcol + dc
+        column < columns || continue
+        for dr in Int32(0):Int32(3)
+            row = firstrow + dr
+            total = 0f0
+            for k in Int32(0):(width - Int32(1))
+                total = muladd(q4_prompt_weight(weight, row, k, width ÷ Int32(QK_K)),
+                               input[k + column * width + Int32(1)], total)
+            end
+            out[row + column * rows + Int32(1)] = total
+        end
+    end
+    return nothing
+end
+
+if isdefined(M, :webgpu_shader_source)
+    function M.webgpu_shader_source(::typeof(q4_prompt_gemm_kernel!), ::Type{Args},
+                                    layout, workgroup, heaps, linear) where {Args<:Tuple}
+        @assert workgroup == (256, 1, 1)
+        # A HeapPtr occupies the first two words of each pointer-array argument.
+        out, weight, input, rows, columns, width = first.(layout.arg_layout) .÷ 4
+        tile_columns = last(Args.parameters).parameters[1]
+        bindings = join(("@group(0) @binding($(i + 1)) var<storage, read_write> heap$i: array<u32>;"
+                         for i in 0:(heaps - 1)), '\n')
+        loads = join(("case $(i)u: { return heap$i[index]; }"
+                      for i in 0:(heaps - 1)), '\n')
+        stores = join(("case $(i)u: { heap$i[index] = bitcast<u32>(value); }"
+                       for i in 0:(heaps - 1)), '\n')
+        group = linear ? "group.x + grid.x * (group.y + grid.y * group.z)" : "group.x"
+        template = read(joinpath(@__DIR__, "prompt_gemm.wgsl"), String)
+        return replace(template,
+            "HEAP_BINDINGS" => bindings, "HEAP_LOADS" => loads, "HEAP_STORES" => stores,
+            "TILE_COLUMNS" => string(tile_columns),
+            "GROUP_INDEX" => group, "ROWS" => string(rows), "COLUMNS" => string(columns),
+            "WIDTH" => string(width), "OUT_OFFSET" => string(out), "OUT_HEAP" => string(out + 1),
+            "WEIGHT_OFFSET" => string(weight), "WEIGHT_HEAP" => string(weight + 1),
+            "INPUT_OFFSET" => string(input), "INPUT_HEAP" => string(input + 1))
+    end
+end
+
 # A 2-D permutation *is* a transpose, so say so. `Transpose` is what LinearAlgebra
 # and cuBLAS dispatch on; a `PermutedDimsArray` carries the same memory but matches
 # no BLAS method, so it falls through to the generic matmul, which scalar-indexes a

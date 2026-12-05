@@ -84,6 +84,30 @@ function install_qwen_prefix!(capture, device, session, prefix)
     return prompt_reset_steps(capture, reset_start)
 end
 
+function capture_qwen_step!(capture, device, session, plan, input, tokens, position)
+    Mantle.update!(session.posref, Int32(position))
+    Mantle.flush!(device)
+    start = length(capture.steps)
+    upload_step!(capture, device, input, tokens)
+    Mantle.run!(plan)
+    token = only(Array(session.best))
+    @assert 0 <= token < session.model.config.vocab_size
+    @assert last(capture.steps).name == "readBuffer"
+    steps = splice!(capture.steps, start+1:length(capture.steps))
+    # A plan can re-record or patch its packed arguments on its first run.
+    # Replay must do that setup once, before the prompt loop starts.
+    setup = ("createBuffer", "destroyBuffer", "writeBuffer", "record", "forget",
+             "createPipeline", "createComputePipelines")
+    append!(capture.steps, filter(step -> step.name in setup, steps))
+    return filter(step -> !(step.name in setup), steps)
+end
+
+function append_qwen_step!(capture, steps)
+    start = length(capture.steps)
+    append!(capture.steps, steps)
+    return (; start, last=length(capture.steps))
+end
+
 function capture_qwen(root, checkpoint; weights_url=nothing, filename="qwen.json",
                       browser_session=nothing, context=QWEN_CONTEXT, memory=QWEN_MEMORY,
                       max_heap_size=128<<20, system_prompt=nothing)
@@ -99,23 +123,45 @@ function capture_qwen(root, checkpoint; weights_url=nothing, filename="qwen.json
             try
                 Mantle.flush!(device)
                 session_start = length(capture.steps) + 1
-                session = isnothing(prefix) ? Q.session(model; capacity=context) :
-                    Q.session(model; capacity=context, kv_type=Float16, attention=:flash)
+                session = isnothing(prefix) ? Q.session(model; capacity=context, record=false) :
+                    Q.session(model; capacity=context, kv_type=Float16, attention=:flash, record=false)
                 try
                     Mantle.flush!(device)
                     reset = isnothing(prefix) ? prompt_reset_steps(capture, session_start) :
                         install_qwen_prefix!(capture, device, session, prefix)
                     prefix_tokens = isnothing(prefix) ? 0 : prefix.tokens
+                    # Wide plans can ingest a partial tile. Small tails use
+                    # exact plans to avoid padding the matrix products.
+                    widths = filter(n -> n < context - prefix_tokens, ((128:-16:32)..., (16:-1:2)...))
+                    supports_padding = Mantle.caps(device).subgroup in (32, 64, 128)
+                    padded(n) = n >= 32 && supports_padding
+                    for n in widths
+                        session.prefills[n] = Q.record_prefill(session, n; record=false, padded=padded(n))
+                    end
+                    # The plans can grow a shared scratch allocation. Record
+                    # addresses after all the plans have been placed.
+                    Mantle.record!(session.plan)
+                    for n in widths
+                        Mantle.record!(session.prefills[n].plan)
+                    end
+                    Mantle.flush!(device)
+                    decode = capture_qwen_step!(capture, device, session, session.plan,
+                                               Mantle.storage(session.token), Int32[32], prefix_tokens)
+                    batches = map(widths) do n
+                        exec = session.prefills[n]
+                        input = fill(Int32(32), n)
+                        padded(n) && push!(input, Int32(n))
+                        return capture_qwen_step!(capture, device, session, exec.plan,
+                                                  Mantle.storage(exec.tokens), input, prefix_tokens)
+                    end
                     mark = length(capture.steps) + 1
                     push!(capture.steps, (; name="text", args=nothing))
-                    start = length(capture.steps)
-                    upload_step!(capture, device, Mantle.storage(session.token), Int32[32])
-                    Mantle.run!(session.plan)
-                    token = only(Array(session.best))
-                    @assert 0 <= token < model.config.vocab_size
-                    @assert last(capture.steps).name == "readBuffer"
+                    step = append_qwen_step!(capture, decode)
+                    prefill = map(widths, batches) do n, batch
+                        (; tokens=n, padded=padded(n), append_qwen_step!(capture, batch)...)
+                    end
                     capture.steps[mark] = (; name="text", args=(;
-                        start, reset, last=length(capture.steps), context, prefix_tokens,
+                        step..., reset, prefill, context, prefix_tokens,
                         eos=Int(model.config.eos_token_id),
                         tokenizer=asset(capture, read(joinpath(checkpoint, "tokenizer.json")), "json")))
                     cp(joinpath(checkpoint, "LICENSE"), joinpath(root, "qwen-license.txt"); force=true)
